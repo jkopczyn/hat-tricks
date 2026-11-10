@@ -14,3 +14,9 @@ Notes from the first deployment of the game, recorded 2026-11-08 for later fixes
 - Support adding hats to the cycle mid-game, with a score boost for anyone who adds one.
 - Selfies to register steals. If possible, a bonus for stealing a hat mid-selfie (while the victim is taking the selfie for their own steal).
 - Ransom rules: surrender a hat to the GM and get something else in return. These were described but never implemented; they need to be.
+
+## Display and scoring tweaks (added 2026-11-09)
+
+- Below the rules, show the players who hold the high score for each inactive hat.
+- Alongside the active-hat leaderboards, show which players have held a hat the longest (longest holding streaks).
+- Grant a point bonus for breaking one of those long holding streaks. The size of the bonus is undetermined.
