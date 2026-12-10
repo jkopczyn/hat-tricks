@@ -3,6 +3,8 @@ recordStealAction and deleteStealAction cases in
 port:src/app/admin/actions.test.ts.
 """
 
+import re
+
 import pytest
 
 from hat_tricks.score import Steal
@@ -125,6 +127,20 @@ class TestStealLog:
         body = text(admin_client.get("/admin"))
         assert "by Grace" in body
         assert f"/photos/{photo_id}.jpg" in body
+
+    def test_log_thumbnails_load_lazily(self, admin_client, store, photos, clock):
+        photo_id = photos.put(b"not really a jpeg")
+        person = store.find_or_create_person("Ada")
+        store.record_steal(
+            Steal(hat_id="wizard", user_id=person.id, stolen_at=clock.now),
+            recorded_by="Grace",
+            photo_id=photo_id,
+        )
+        body = text(admin_client.get("/admin"))
+        thumbnail = re.search(r'<img [^>]*class="log-photo"[^>]*>', body)
+        assert thumbnail, "no thumbnail in the log"
+        assert 'loading="lazy"' in thumbnail.group(0)
+        assert 'decoding="async"' in thumbnail.group(0)
 
 
 class TestDeleteSteal:

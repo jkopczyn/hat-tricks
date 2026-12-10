@@ -66,7 +66,7 @@
             </div>
             {% if entry.photo_url %}
               <a class="log-photo-link" href="{{ entry.photo_url }}">
-                <img src="{{ entry.photo_url }}" alt="The steal" class="log-photo" loading="lazy" />
+                <img src="{{ entry.photo_url }}" alt="The steal" class="log-photo" loading="lazy" decoding="async" />
               </a>
             {% endif %}
             <details class="log-delete">
