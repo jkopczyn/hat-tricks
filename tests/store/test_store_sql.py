@@ -3,7 +3,9 @@
 These tests use a SQLite file in tmp_path. They need no server and no network.
 """
 
+import sqlite3
 import threading
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -52,6 +54,32 @@ def test_two_writers_keep_every_steal(tmp_path: Path) -> None:
     assert len(setup.list_steal_log()) == 2 * STEALS_PER_WRITER
     for store in [setup, *writers]:
         store.engine.dispose()
+
+
+def test_reads_work_while_another_connection_holds_a_write_transaction(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "hat-tricks.db"
+    store = open_sqlite_store(path)
+    thief = store.find_or_create_person("Ada")
+    store.record_steal(Steal(hat_id="wizard", user_id=thief.id, stolen_at=AT), "admin")
+    store.save_schedule("[]", 0, "admin")
+
+    writer = sqlite3.connect(path, isolation_level=None, timeout=0)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("UPDATE person SET name = 'Ada' WHERE id = ?", (thief.id,))
+        started = time.monotonic()
+        assert len(store.load_steals().steals) == 1
+        assert len(store.list_steal_log()) == 1
+        assert [found.name for found in store.list_people()] == ["Ada"]
+        assert store.load_schedule().version == 1
+        # A read that took the writer lock would wait out the busy timeout.
+        assert time.monotonic() - started < 1
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()
+    store.engine.dispose()
 
 
 def test_rejects_an_unknown_hat_id_at_the_database(tmp_path: Path) -> None:

@@ -2,7 +2,8 @@
 
 One implementation serves both databases. The differences are in the engines:
 SQLite needs the pragmas and the BEGIN IMMEDIATE recipe below so that two
-processes writing the same file wait for each other, and Postgres needs an
+processes writing the same file wait for each other while reads use a plain
+deferred BEGIN and never wait for a writer, and Postgres needs an
 advisory lock around the first create_all so two instances starting together
 do not race.
 """
@@ -42,6 +43,15 @@ from hat_tricks.timeutil import utc_now
 # advisory lock while it creates the schema.
 CREATE_SCHEMA_LOCK = 727274
 
+# The execution option that marks a transaction as a write. On SQLite such a
+# transaction starts with BEGIN IMMEDIATE; Postgres ignores the option.
+WRITE_OPTION = "hat_tricks_write"
+
+
+def writing(engine: Engine) -> Engine:
+    """The same engine, with its transactions marked as writes."""
+    return engine.execution_options(**{WRITE_OPTION: True})
+
 
 def normalize_database_url(url: str) -> str:
     """Point a plain Postgres URL at the psycopg driver. Other URLs pass through."""
@@ -71,11 +81,15 @@ def create_sqlite_engine(path: str | Path) -> Engine:
             cursor.close()
 
     @event.listens_for(engine, "begin")
-    def _begin_immediate(connection) -> None:  # type: ignore[no-untyped-def]
-        # Take the write lock at the start of the transaction, so that two
-        # writers wait for each other instead of failing to upgrade a read
-        # lock part way through.
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    def _begin(connection) -> None:  # type: ignore[no-untyped-def]
+        # A write takes the write lock at the start of the transaction, so
+        # that two writers wait for each other instead of failing to upgrade
+        # a read lock part way through. A read takes no lock until it reads,
+        # and under WAL it never waits for a writer.
+        if connection.get_execution_options().get(WRITE_OPTION):
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        else:
+            connection.exec_driver_sql("BEGIN")
 
     return engine
 
@@ -89,7 +103,7 @@ def create_postgres_engine(url: str) -> Engine:
 
 def create_schema(engine: Engine) -> None:
     """Create the tables if they are missing."""
-    with engine.begin() as connection:
+    with writing(engine).begin() as connection:
         if connection.dialect.name == "postgresql":
             connection.execute(text(f"SELECT pg_advisory_xact_lock({CREATE_SCHEMA_LOCK})"))
         metadata.create_all(connection)
@@ -100,6 +114,7 @@ class SqlHatStore:
 
     def __init__(self, engine: Engine, schedule_override: str | None = None) -> None:
         self.engine = engine
+        self._write_engine = writing(engine)
         self._schedule_override = schedule_override
         self._clock_lock = threading.Lock()
         self._last_created_at: datetime | None = None
@@ -210,7 +225,7 @@ class SqlHatStore:
             )
             .on_conflict_do_nothing(index_elements=[person.c.name_key])
         )
-        with self.engine.begin() as connection:
+        with self._write_engine.begin() as connection:
             connection.execute(statement)
             row = connection.execute(
                 select(person.c.id, person.c.name).where(person.c.name_key == key)
@@ -230,7 +245,7 @@ class SqlHatStore:
             photo_id=photo_id,
             created_at=self._created_at(),
         )
-        with self.engine.begin() as connection:
+        with self._write_engine.begin() as connection:
             connection.execute(statement)
         return steal_id
 
@@ -248,7 +263,7 @@ class SqlHatStore:
             .join(person, person.c.id == hat_steals.c.person_id)
             .where(hat_steals.c.id == steal_id)
         )
-        with self.engine.begin() as connection:
+        with self._write_engine.begin() as connection:
             row = connection.execute(query).one_or_none()
             if row is None:
                 return None
@@ -281,7 +296,7 @@ class SqlHatStore:
         if self._schedule_override is not None:
             return False
         now = utc_now()
-        with self.engine.begin() as connection:
+        with self._write_engine.begin() as connection:
             changed = connection.execute(
                 update(hat_schedule)
                 .where(
