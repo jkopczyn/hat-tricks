@@ -71,6 +71,7 @@ def create_app(
 
     app.register_blueprint(public.bp)
     app.register_blueprint(report.bp)
+    app.extensions[report.LIMIT_KEY] = report.ReportLimit()
     app.register_blueprint(admin.bp)
 
     app.register_error_handler(413, report.too_large)

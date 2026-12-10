@@ -2,12 +2,27 @@
 
 Off-shift reports are accepted and recorded. The rules punish them by
 reversal, which the admin does by deleting the steal.
+
+Each client address may have at most REPORT_LIMIT reports accepted in any
+REPORT_WINDOW. The counts are kept in memory, per process.
 """
 
+import threading
+from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
-from flask import Blueprint, Response, flash, make_response, redirect, render_template, request
+from flask import (
+    Blueprint,
+    Response,
+    current_app,
+    flash,
+    make_response,
+    redirect,
+    render_template,
+    request,
+)
 
 from hat_tricks.hats import HAT_IDS, HatId, hat_by_id, is_hat_id
 from hat_tricks.score import Steal
@@ -27,6 +42,45 @@ NAME_TOO_LONG = f"Names can be at most {NAME_MAX} characters."
 PHOTO_REQUIRED = "Add a photo of the steal."
 PHOTO_TOO_LARGE = "That photo is larger than 10 MB."
 PHOTO_UNREADABLE = "That file isn't a photo we can read."
+TOO_MANY_REPORTS = "Too many reports from this phone. Wait a few minutes."
+
+REPORT_LIMIT = 10
+REPORT_WINDOW = timedelta(minutes=10)
+LIMIT_KEY = "hat_tricks_report_limit"
+
+
+class ReportLimit:
+    """The times of recent accepted reports, per client address."""
+
+    def __init__(self, limit: int = REPORT_LIMIT, window: timedelta = REPORT_WINDOW) -> None:
+        self._limit = limit
+        self._window = window
+        self._lock = threading.Lock()
+        self._accepted: dict[str, deque[datetime]] = {}
+
+    def _prune(self, now: datetime) -> None:
+        cutoff = now - self._window
+        for client, times in list(self._accepted.items()):
+            while times and times[0] <= cutoff:
+                times.popleft()
+            if not times:
+                del self._accepted[client]
+
+    def is_full(self, client: str, now: datetime) -> bool:
+        """Whether this client has used up its reports for now."""
+        with self._lock:
+            self._prune(now)
+            return len(self._accepted.get(client, ())) >= self._limit
+
+    def record(self, client: str, now: datetime) -> None:
+        """Count one accepted report."""
+        with self._lock:
+            self._accepted.setdefault(client, deque()).append(now)
+
+
+def _client_address() -> str:
+    route = request.access_route
+    return route[0] if route else (request.remote_addr or "")
 
 
 @dataclass(frozen=True)
@@ -70,6 +124,11 @@ def submit() -> Response:
     reporter_value = request.form.get("reporter", "")
     entered = Entered(hat=hat_value, thief=thief_value, reporter=reporter_value)
 
+    limit: ReportLimit = current_app.extensions[LIMIT_KEY]
+    client = _client_address()
+    if limit.is_full(client, hat_tricks.clock()):
+        return _form_page(entered, TOO_MANY_REPORTS, 429)
+
     if not is_hat_id(hat_value):
         return _form_page(entered, PICK_A_HAT, 400)
     hat = hat_by_id(hat_value)
@@ -106,6 +165,7 @@ def submit() -> Response:
         hat_tricks.photos.delete(photo_id)
         raise
 
+    limit.record(client, hat_tricks.clock())
     flash(f"Thanks. {person.name} stole the {hat.name}.")
     response = make_response(redirect(PUBLIC_PAGE, code=303))
     response.set_cookie(
