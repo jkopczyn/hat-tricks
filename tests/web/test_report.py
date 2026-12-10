@@ -15,6 +15,7 @@ from hat_tricks.web.report import (
     PHOTO_TOO_LARGE,
     PHOTO_UNREADABLE,
     PICK_A_HAT,
+    REPORT_LIMIT,
     TOO_MANY_REPORTS,
 )
 
@@ -229,9 +230,9 @@ def test_deletes_the_photo_when_recording_fails(app, store, photos, jpeg_bytes, 
     assert store.list_steal_log() == []
 
 
-def test_refuses_the_eleventh_report_in_ten_minutes(client, store, jpeg_bytes):
+def test_refuses_the_report_after_the_limit_in_ten_minutes(client, store, jpeg_bytes):
     photo = jpeg_bytes(size=(60, 40))
-    for _ in range(10):
+    for _ in range(REPORT_LIMIT):
         assert post_report(client, jpeg=photo).status_code == 303
 
     response = post_report(client, jpeg=photo, thief="Grace Hopper")
@@ -239,12 +240,12 @@ def test_refuses_the_eleventh_report_in_ten_minutes(client, store, jpeg_bytes):
     assert response.status_code == 429
     assert shows(response, TOO_MANY_REPORTS)
     assert shows(response, "Grace Hopper")
-    assert len(store.list_steal_log()) == 10
+    assert len(store.list_steal_log()) == REPORT_LIMIT
 
 
 def test_accepts_reports_again_after_ten_minutes(client, clock, jpeg_bytes):
     photo = jpeg_bytes(size=(60, 40))
-    for _ in range(10):
+    for _ in range(REPORT_LIMIT):
         assert post_report(client, jpeg=photo).status_code == 303
     clock.set(clock() + timedelta(minutes=9, seconds=59))
     assert post_report(client, jpeg=photo).status_code == 429
@@ -258,13 +259,13 @@ def test_does_not_count_rejected_reports(client, jpeg_bytes):
     for _ in range(12):
         assert post_report(client, jpeg=None).status_code == 400
 
-    for _ in range(10):
+    for _ in range(REPORT_LIMIT):
         assert post_report(client, jpeg=jpeg_bytes(size=(60, 40))).status_code == 303
 
 
 def test_limits_each_client_address_separately(client, jpeg_bytes):
     photo = jpeg_bytes(size=(60, 40))
-    for _ in range(10):
+    for _ in range(REPORT_LIMIT):
         client.post(
             "/report",
             data={"hat": "wizard", "thief": "Ada", "photo": (io.BytesIO(photo), "a.jpg")},
