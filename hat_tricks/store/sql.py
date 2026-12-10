@@ -1,0 +1,318 @@
+"""The SQL HatStore, plus the SQLite and Postgres engines it runs on.
+
+One implementation serves both databases. The differences are in the engines:
+SQLite needs the pragmas and the BEGIN IMMEDIATE recipe below so that two
+processes writing the same file wait for each other, and Postgres needs an
+advisory lock around the first create_all so two instances starting together
+do not race.
+"""
+
+import threading
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import create_engine, delete, event, insert, select, text, update
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import Engine
+
+from hat_tricks.hats import is_hat_id
+from hat_tricks.score import Steal
+from hat_tricks.store.schema import (
+    SCHEDULE_ROW_ID,
+    hat_schedule,
+    hat_steals,
+    metadata,
+    person,
+)
+from hat_tricks.store.types import (
+    NAME_MAX,
+    LoadedSteals,
+    Person,
+    StealLogRow,
+    StoredSchedule,
+    name_key,
+    normalize_name,
+    public_name,
+)
+from hat_tricks.timeutil import utc_now
+
+# An arbitrary constant, so that every instance of this app takes the same
+# advisory lock while it creates the schema.
+CREATE_SCHEMA_LOCK = 727274
+
+
+def normalize_database_url(url: str) -> str:
+    """Point a plain Postgres URL at the psycopg driver. Other URLs pass through."""
+    for prefix in ("postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix) :]
+    return url
+
+
+def create_sqlite_engine(path: str | Path) -> Engine:
+    """An engine on a SQLite file, with the parent directory created."""
+    file = Path(path)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    engine = create_engine(f"sqlite:///{file}")
+
+    @event.listens_for(engine, "connect")
+    def _configure_connection(dbapi_connection, _record) -> None:  # type: ignore[no-untyped-def]
+        # pysqlite's own transaction handling gets in the way of the
+        # BEGIN IMMEDIATE below, so turn it off and let SQLAlchemy drive.
+        dbapi_connection.isolation_level = None
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+    @event.listens_for(engine, "begin")
+    def _begin_immediate(connection) -> None:  # type: ignore[no-untyped-def]
+        # Take the write lock at the start of the transaction, so that two
+        # writers wait for each other instead of failing to upgrade a read
+        # lock part way through.
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+    return engine
+
+
+def create_postgres_engine(url: str) -> Engine:
+    """An engine on Postgres, for a URL in any of the usual spellings."""
+    return create_engine(
+        normalize_database_url(url), pool_pre_ping=True, pool_size=5, max_overflow=5
+    )
+
+
+def create_schema(engine: Engine) -> None:
+    """Create the tables if they are missing."""
+    with engine.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            connection.execute(text(f"SELECT pg_advisory_xact_lock({CREATE_SCHEMA_LOCK})"))
+        metadata.create_all(connection)
+
+
+class SqlHatStore:
+    """A HatStore on SQLite or Postgres."""
+
+    def __init__(self, engine: Engine, schedule_override: str | None = None) -> None:
+        self.engine = engine
+        self._schedule_override = schedule_override
+        self._clock_lock = threading.Lock()
+        self._last_created_at: datetime | None = None
+
+    def _created_at(self) -> datetime:
+        """A creation time that is later than every earlier one from this store.
+
+        load_steals and list_steal_log break a tie on stolen_at with
+        created_at, and two steals recorded in the same microsecond would
+        otherwise fall back to comparing random ids.
+        """
+        with self._clock_lock:
+            now = utc_now()
+            if self._last_created_at is not None and now <= self._last_created_at:
+                now = self._last_created_at + timedelta(microseconds=1)
+            self._last_created_at = now
+            return now
+
+    def _insert(self):  # type: ignore[no-untyped-def]
+        """The dialect's INSERT, which has ON CONFLICT."""
+        if self.engine.dialect.name == "postgresql":
+            return postgres_insert
+        return sqlite_insert
+
+    def load_steals(self) -> LoadedSteals:
+        query = (
+            select(
+                hat_steals.c.hat_id,
+                hat_steals.c.person_id,
+                hat_steals.c.stolen_at,
+                person.c.name,
+            )
+            .join(person, person.c.id == hat_steals.c.person_id)
+            .order_by(hat_steals.c.stolen_at, hat_steals.c.created_at, hat_steals.c.id)
+        )
+        steals: list[Steal] = []
+        names: dict[str, str] = {}
+        with self.engine.connect() as connection:
+            for row in connection.execute(query):
+                if not is_hat_id(row.hat_id):
+                    # The check constraint makes this unreachable; it narrows
+                    # the type rather than filtering anything out.
+                    continue
+                steals.append(
+                    Steal(hat_id=row.hat_id, user_id=row.person_id, stolen_at=row.stolen_at)
+                )
+                names[row.person_id] = public_name(row.name)
+        return LoadedSteals(steals=steals, names=names)
+
+    def list_steal_log(self) -> list[StealLogRow]:
+        query = (
+            select(
+                hat_steals.c.id,
+                hat_steals.c.hat_id,
+                hat_steals.c.person_id,
+                person.c.name,
+                hat_steals.c.stolen_at,
+                hat_steals.c.recorded_by,
+                hat_steals.c.photo_id,
+            )
+            .join(person, person.c.id == hat_steals.c.person_id)
+            .order_by(
+                hat_steals.c.stolen_at.desc(),
+                hat_steals.c.created_at.desc(),
+                hat_steals.c.id.desc(),
+            )
+        )
+        rows: list[StealLogRow] = []
+        with self.engine.connect() as connection:
+            for row in connection.execute(query):
+                if not is_hat_id(row.hat_id):
+                    continue
+                rows.append(
+                    StealLogRow(
+                        id=row.id,
+                        hat_id=row.hat_id,
+                        person_id=row.person_id,
+                        thief=row.name,
+                        stolen_at=row.stolen_at,
+                        recorded_by=row.recorded_by,
+                        photo_id=row.photo_id,
+                    )
+                )
+        return rows
+
+    def list_people(self) -> list[Person]:
+        query = select(person.c.id, person.c.name)
+        with self.engine.connect() as connection:
+            people = [Person(id=row.id, name=row.name) for row in connection.execute(query)]
+        # Sorted in Python so that the order matches the in-memory store
+        # whatever collation the database has.
+        return sorted(people, key=lambda found: found.name.casefold())
+
+    def find_or_create_person(self, name: str) -> Person:
+        normalized = normalize_name(name)
+        if not normalized:
+            raise ValueError("a name is required")
+        if len(normalized) > NAME_MAX:
+            raise ValueError(f"a name may be at most {NAME_MAX} characters")
+        key = name_key(name)
+        statement = (
+            self._insert()(person)
+            .values(
+                id=str(uuid.uuid4()),
+                name=normalized,
+                name_key=key,
+                created_at=self._created_at(),
+            )
+            .on_conflict_do_nothing(index_elements=[person.c.name_key])
+        )
+        with self.engine.begin() as connection:
+            connection.execute(statement)
+            row = connection.execute(
+                select(person.c.id, person.c.name).where(person.c.name_key == key)
+            ).one()
+        return Person(id=row.id, name=row.name)
+
+    def record_steal(self, steal: Steal, recorded_by: str, photo_id: str | None = None) -> str:
+        if steal.stolen_at.tzinfo is None:
+            raise ValueError("stolen_at must be timezone-aware")
+        steal_id = str(uuid.uuid4())
+        statement = insert(hat_steals).values(
+            id=steal_id,
+            hat_id=steal.hat_id,
+            person_id=steal.user_id,
+            stolen_at=steal.stolen_at,
+            recorded_by=recorded_by,
+            photo_id=photo_id,
+            created_at=self._created_at(),
+        )
+        with self.engine.begin() as connection:
+            connection.execute(statement)
+        return steal_id
+
+    def delete_steal(self, steal_id: str) -> StealLogRow | None:
+        query = (
+            select(
+                hat_steals.c.id,
+                hat_steals.c.hat_id,
+                hat_steals.c.person_id,
+                person.c.name,
+                hat_steals.c.stolen_at,
+                hat_steals.c.recorded_by,
+                hat_steals.c.photo_id,
+            )
+            .join(person, person.c.id == hat_steals.c.person_id)
+            .where(hat_steals.c.id == steal_id)
+        )
+        with self.engine.begin() as connection:
+            row = connection.execute(query).one_or_none()
+            if row is None:
+                return None
+            connection.execute(delete(hat_steals).where(hat_steals.c.id == steal_id))
+        if not is_hat_id(row.hat_id):
+            return None
+        return StealLogRow(
+            id=row.id,
+            hat_id=row.hat_id,
+            person_id=row.person_id,
+            thief=row.name,
+            stolen_at=row.stolen_at,
+            recorded_by=row.recorded_by,
+            photo_id=row.photo_id,
+        )
+
+    def load_schedule(self) -> StoredSchedule:
+        if self._schedule_override is not None:
+            return StoredSchedule(raw=self._schedule_override, version=0)
+        query = select(hat_schedule.c.shifts, hat_schedule.c.version).where(
+            hat_schedule.c.id == SCHEDULE_ROW_ID
+        )
+        with self.engine.connect() as connection:
+            row = connection.execute(query).one_or_none()
+        if row is None:
+            return StoredSchedule(raw=None, version=0)
+        return StoredSchedule(raw=row.shifts, version=row.version)
+
+    def save_schedule(self, json_text: str, expected_version: int, updated_by: str) -> bool:
+        if self._schedule_override is not None:
+            return False
+        now = utc_now()
+        with self.engine.begin() as connection:
+            changed = connection.execute(
+                update(hat_schedule)
+                .where(
+                    hat_schedule.c.id == SCHEDULE_ROW_ID,
+                    hat_schedule.c.version == expected_version,
+                )
+                .values(
+                    shifts=json_text,
+                    version=expected_version + 1,
+                    updated_by=updated_by,
+                    updated_at=now,
+                )
+            ).rowcount
+            if changed:
+                return True
+            if expected_version != 0:
+                # Nothing to update and this is not a first save, so either the
+                # row is missing or someone else has moved the version on.
+                return False
+            # psycopg reports rowcount -1 for an INSERT that the conflict
+            # clause skipped, so ask the database which rows it wrote.
+            inserted = connection.execute(
+                self._insert()(hat_schedule)
+                .values(
+                    id=SCHEDULE_ROW_ID,
+                    shifts=json_text,
+                    version=1,
+                    updated_by=updated_by,
+                    updated_at=now,
+                )
+                .on_conflict_do_nothing(index_elements=[hat_schedule.c.id])
+                .returning(hat_schedule.c.id)
+            ).all()
+        return len(inserted) == 1
