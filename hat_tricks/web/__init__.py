@@ -55,6 +55,8 @@ def create_app(
             database_url=settings.database_url,
             sqlite_path=settings.sqlite_path,
             schedule_override=settings.schedule_override,
+            data_bucket=settings.data_bucket,
+            data_object=settings.data_object,
         )
     if photos is None:
         from hat_tricks.photos import open_photo_store

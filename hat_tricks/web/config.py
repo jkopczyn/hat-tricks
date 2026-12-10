@@ -1,7 +1,8 @@
 """Everything the app reads from the environment.
 
 The variables are listed in section 2 of docs/plans/2026-12-10-python-rewrite-plan.md
-and in .env.example.
+and in .env.example. HAT_TRICKS_DATA_BUCKET and HAT_TRICKS_DATA_OBJECT came
+later and are listed only in .env.example.
 """
 
 import logging
@@ -13,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_SQLITE_PATH = "./data/hat-tricks.db"
 DEFAULT_PHOTOS_DIR = "./data/photos"
+DEFAULT_DATA_OBJECT = "hat-tricks.json"
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 
 _PSYCOPG = "postgresql+psycopg://"
@@ -42,6 +44,8 @@ class Settings:
     schedule_override: str | None
     photos_dir: str
     photos_bucket: str | None
+    data_bucket: str | None = None
+    data_object: str = DEFAULT_DATA_OBJECT
     max_photo_bytes: int = MAX_PHOTO_BYTES
 
     @property
@@ -70,4 +74,6 @@ class Settings:
             schedule_override=_text(environ, "HAT_TRICKS_SCHEDULE"),
             photos_dir=_text(environ, "HAT_TRICKS_PHOTOS_DIR") or DEFAULT_PHOTOS_DIR,
             photos_bucket=_text(environ, "HAT_TRICKS_PHOTOS_BUCKET"),
+            data_bucket=_text(environ, "HAT_TRICKS_DATA_BUCKET"),
+            data_object=_text(environ, "HAT_TRICKS_DATA_OBJECT") or DEFAULT_DATA_OBJECT,
         )

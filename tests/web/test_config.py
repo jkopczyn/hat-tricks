@@ -13,6 +13,8 @@ FULL_ENV = {
     "HAT_TRICKS_SCHEDULE": "[]",
     "HAT_TRICKS_PHOTOS_DIR": "/tmp/photos",
     "HAT_TRICKS_PHOTOS_BUCKET": "hat-photos",
+    "HAT_TRICKS_DATA_BUCKET": "hat-data",
+    "HAT_TRICKS_DATA_OBJECT": "event/hat-tricks.json",
 }
 
 
@@ -26,6 +28,8 @@ def test_reads_every_variable():
     assert settings.schedule_override == "[]"
     assert settings.photos_dir == "/tmp/photos"
     assert settings.photos_bucket == "hat-photos"
+    assert settings.data_bucket == "hat-data"
+    assert settings.data_object == "event/hat-tricks.json"
     assert settings.max_photo_bytes == 10 * 1024 * 1024
 
 
@@ -38,6 +42,8 @@ def test_defaults_for_local_development():
     assert settings.schedule_override is None
     assert settings.photos_dir == "./data/photos"
     assert settings.photos_bucket is None
+    assert settings.data_bucket is None
+    assert settings.data_object == "hat-tricks.json"
 
 
 def test_production_requires_a_secret_key():
@@ -63,3 +69,22 @@ def test_development_makes_a_random_secret_key(caplog):
 )
 def test_rewrites_postgres_urls_for_psycopg(given, expected):
     assert Settings.from_env({"DATABASE_URL": given}).database_url == expected
+
+
+def test_the_app_opens_the_store_with_the_data_bucket(monkeypatch, tmp_path):
+    from hat_tricks.web import create_app
+    from tests.fakes import MemoryHatStore, MemoryPhotoStore
+
+    calls = []
+
+    def fake_open_store(**kwargs):
+        calls.append(kwargs)
+        return MemoryHatStore()
+
+    monkeypatch.setattr("hat_tricks.store.open_store", fake_open_store)
+    settings = Settings.from_env(
+        {"HAT_TRICKS_DATA_BUCKET": "hat-data", "HAT_TRICKS_DATA_OBJECT": "x.json"}
+    )
+    create_app(settings, photos=MemoryPhotoStore())
+    assert calls[0]["data_bucket"] == "hat-data"
+    assert calls[0]["data_object"] == "x.json"

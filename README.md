@@ -18,3 +18,9 @@ uv run ruff check
 Configuration is all environment variables. Copy `.env.example`, which lists
 every one with its default, and edit it. With nothing set the app uses SQLite
 at `./data/hat-tricks.db` and keeps photos in `./data/photos`.
+
+The game data can be kept in one of three places. `DATABASE_URL` selects
+Postgres. Otherwise `HAT_TRICKS_DATA_BUCKET` selects a single JSON object in
+that Google Cloud Storage bucket (named `hat-tricks.json` unless
+`HAT_TRICKS_DATA_OBJECT` says otherwise), which lets the app run on Cloud Run
+without a database. With neither set, the app uses SQLite.
