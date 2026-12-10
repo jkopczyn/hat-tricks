@@ -109,6 +109,10 @@
     {% else %}
       <form class="editor" method="post" action="/admin/schedule">
         <input type="hidden" name="version" value="{{ editor.version }}" />
+        {# Enter in a field submits with the first submit button, so it must be a save. #}
+        <button class="visually-hidden" type="submit" name="op" value="save" tabindex="-1" aria-hidden="true">
+          Save schedule
+        </button>
         {% for row in editor.rows %}
           {% set index = loop.index0 %}
           <div class="card editor-row">

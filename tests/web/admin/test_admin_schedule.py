@@ -184,6 +184,19 @@ class TestEditing:
         assert 'value="2020-01-01T14:00"' in body
         assert '<input type="hidden" name="version" value="1" />' in body
 
+    def test_enter_in_a_field_saves(self, admin_client, store):
+        # Enter submits with the form's first submit button, so that must be a save.
+        assert store.save_schedule(RAW_SCHEDULE, 0, "admin")
+        body = text(admin_client.get("/admin"))
+        form = re.search(r'<form class="editor"[^>]*>(.*?)</form>', body, re.DOTALL)
+        assert form, "no schedule form on the page"
+        first = re.search(r'<(button|input)\b[^>]*type="submit"[^>]*>', form.group(1))
+        assert first, "no submit button in the schedule form"
+        assert 'name="op"' in first.group(0)
+        assert 'value="save"' in first.group(0)
+        assert "visually-hidden" in first.group(0)
+        assert "display:none" not in first.group(0).replace(" ", "")
+
     def test_warns_when_the_saved_schedule_cannot_be_read(self, admin_client, store):
         assert store.save_schedule("nonsense", 0, "admin")
         body = text(admin_client.get("/admin"))

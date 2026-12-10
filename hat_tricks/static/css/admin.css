@@ -301,3 +301,12 @@
 .read-only-shift:first-child {
   border-top: 0;
 }
+
+/* Off screen but still rendered, so a browser can use it as the form's default button. */
+.visually-hidden {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
