@@ -6,9 +6,14 @@ from datetime import datetime
 import pytest
 
 from hat_tricks.schedule import (
+    DraftRow,
     Schedule,
+    ScheduleDraft,
     ScheduleParseError,
+    add_shift,
     current_shift,
+    draft_from_schedule,
+    draft_to_json,
     is_off_shift,
     next_shift,
     parse_schedule,
@@ -392,3 +397,111 @@ class TestTheDecoyWeekend:
         assert self.schedule[0].hats == ("wizard",)
         assert self.schedule[2].hats == ("fuzzy", "crown")
         assert self.schedule[3].hats == ("slouch",)
+
+
+class TestDrafts:
+    """Ported from the save-schedule cases in port:src/app/admin/actions.test.ts."""
+
+    draft = ScheduleDraft(
+        rows=(
+            DraftRow(start="2020-01-03T18:00", hats=("saucer",)),
+            DraftRow(start="2020-01-03T14:00", hats=("wizard",)),
+        ),
+        end="2020-01-03T22:00",
+    )
+
+    def test_saves_shifts_in_time_order_each_ending_at_the_next_start(self) -> None:
+        assert json.loads(draft_to_json(self.draft)) == [
+            {
+                "start": "2020-01-03T22:00:00.000Z",
+                "end": "2020-01-04T02:00:00.000Z",
+                "hats": ["wizard"],
+            },
+            {
+                "start": "2020-01-04T02:00:00.000Z",
+                "end": "2020-01-04T06:00:00.000Z",
+                "hats": ["saucer"],
+            },
+        ]
+
+    def test_rejects_a_row_without_a_start(self) -> None:
+        bad = ScheduleDraft(rows=(DraftRow(start="", hats=("wizard",)),), end="2020-01-03T22:00")
+        with pytest.raises(ScheduleParseError, match="shift 1 needs"):
+            draft_to_json(bad)
+
+    def test_rejects_a_missing_end(self) -> None:
+        bad = ScheduleDraft(rows=(DraftRow(start="2020-01-03T14:00", hats=("wizard",)),), end="")
+        with pytest.raises(ScheduleParseError, match="the last shift's end needs"):
+            draft_to_json(bad)
+
+    def test_rejects_two_rows_with_the_same_start(self) -> None:
+        bad = ScheduleDraft(
+            rows=(
+                DraftRow(start="2020-01-03T14:00", hats=("wizard",)),
+                DraftRow(start="2020-01-03T14:00", hats=("crown",)),
+            ),
+            end="2020-01-03T22:00",
+        )
+        with pytest.raises(ScheduleParseError, match="two shifts start"):
+            draft_to_json(bad)
+
+    def test_rejects_an_end_before_the_last_start(self) -> None:
+        bad = ScheduleDraft(
+            rows=(DraftRow(start="2020-01-03T14:00", hats=("wizard",)),),
+            end="2020-01-03T13:00",
+        )
+        with pytest.raises(ScheduleParseError, match="end must be after start"):
+            draft_to_json(bad)
+
+    def test_rejects_an_unknown_hat(self) -> None:
+        bad = ScheduleDraft(
+            rows=(DraftRow(start="2020-01-03T14:00", hats=("fedora",)),),
+            end="2020-01-03T22:00",
+        )
+        with pytest.raises(ScheduleParseError, match="unknown hat"):
+            draft_to_json(bad)
+
+    def test_accepts_a_row_with_no_hats(self) -> None:
+        null_shift = ScheduleDraft(
+            rows=(DraftRow(start="2020-01-03T14:00", hats=()),), end="2020-01-03T22:00"
+        )
+        assert json.loads(draft_to_json(null_shift)) == [
+            {
+                "start": "2020-01-03T22:00:00.000Z",
+                "end": "2020-01-04T06:00:00.000Z",
+                "hats": [],
+            }
+        ]
+
+    def test_clears_with_an_empty_draft(self) -> None:
+        assert draft_to_json(ScheduleDraft(rows=(), end="")) == "[]"
+
+    def test_draft_from_schedule_round_trips_through_draft_to_json(self) -> None:
+        schedule = parsed(
+            shift("10:00", "11:00", ["wizard"]),
+            shift("11:00", "12:00", []),
+            shift("12:00", "13:00", ["crown", "fuzzy"]),
+        )
+        draft = draft_from_schedule(schedule)
+        assert draft.rows[0].start == "2020-01-01T10:00"
+        assert draft.end == "2020-01-01T13:00"
+        assert parse_schedule(draft_to_json(draft)) == schedule
+
+    def test_add_shift_continues_from_the_last_end_with_the_same_length(self) -> None:
+        grown = add_shift(self.draft)
+        assert grown.rows[-1] == DraftRow(start="2020-01-03T22:00", hats=())
+        # The length comes from the last row in draft order, which starts at
+        # 14:00, so the draft's 22:00 end makes the new shift eight hours long.
+        assert grown.end == "2020-01-04T06:00"
+
+    def test_add_shift_appends_a_row_when_times_do_not_parse(self) -> None:
+        unparseable = ScheduleDraft(
+            rows=(DraftRow(start="soon", hats=("wizard",)),), end="2020-01-03T22:00"
+        )
+        grown = add_shift(unparseable)
+        assert grown.rows[-1] == DraftRow(start="2020-01-03T22:00", hats=())
+        assert grown.end == "2020-01-03T22:00"
+
+        empty = add_shift(ScheduleDraft(rows=(), end=""))
+        assert empty.rows == (DraftRow(start="", hats=()),)
+        assert empty.end == ""

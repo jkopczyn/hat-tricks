@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from hat_tricks.hats import HatId, is_hat_id
+from hat_tricks.timeutil import from_pacific_wall, to_iso, to_pacific_wall
 
 
 class ScheduleParseError(ValueError):
@@ -215,15 +216,64 @@ def is_off_shift(schedule: Schedule, hat_id: HatId, at: datetime) -> bool:
 
 
 def draft_from_schedule(schedule: Schedule) -> ScheduleDraft:
-    raise NotImplementedError
+    """The editor's view of a schedule: each shift's Pacific start, and one end."""
+    return ScheduleDraft(
+        rows=tuple(
+            DraftRow(start=to_pacific_wall(shift.start), hats=shift.hats) for shift in schedule
+        ),
+        end=to_pacific_wall(schedule[-1].end) if schedule else "",
+    )
 
 
 def draft_to_json(draft: ScheduleDraft) -> str:
-    raise NotImplementedError
+    """The JSON to store for a draft. Rows may be in any order.
+
+    Every shift ends when the next one starts, so the editor cannot produce a
+    gap. parse_schedule's errors apply to the result.
+    """
+    if not draft.rows:
+        return "[]"
+
+    def instant(wall: str, label: str) -> str:
+        at = from_pacific_wall(wall)
+        if at is None:
+            raise ScheduleParseError(f"{label} needs a date and time")
+        return to_iso(at)
+
+    rows = sorted(
+        (
+            (instant(row.start, f"shift {index + 1}"), row.hats)
+            for index, row in enumerate(draft.rows)
+        ),
+        key=lambda row: row[0],
+    )
+    if len({start for start, _ in rows}) < len(rows):
+        raise ScheduleParseError("two shifts start at the same time")
+    end = instant(draft.end, "the last shift's end")
+
+    shifts = [
+        {
+            "start": start,
+            "end": rows[index + 1][0] if index + 1 < len(rows) else end,
+            "hats": list(hats),
+        }
+        for index, (start, hats) in enumerate(rows)
+    ]
+    json_text = json.dumps(shifts, separators=(",", ":"))
+    parse_schedule(json_text)
+    return json_text
 
 
 def add_shift(draft: ScheduleDraft) -> ScheduleDraft:
-    raise NotImplementedError
+    """Append a shift starting at the draft's end, as long as the last one."""
+    rows = (*draft.rows, DraftRow(start=draft.end, hats=()))
+    last = draft.rows[-1] if draft.rows else None
+    end = from_pacific_wall(draft.end)
+    last_start = from_pacific_wall(last.start) if last is not None else None
+    if end is None or last_start is None:
+        return ScheduleDraft(rows=rows, end=draft.end)
+    length = max(end - last_start, timedelta(0))
+    return ScheduleDraft(rows=rows, end=to_pacific_wall(end + length))
 
 
 def shift_changes_between(
