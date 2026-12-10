@@ -146,3 +146,129 @@
 .sign-out {
   margin-top: 2rem;
 }
+
+/* ---------- The schedule editor ---------- */
+
+.editor-intro {
+  margin-bottom: 0.75rem;
+}
+
+.editor-error {
+  margin-bottom: 0.75rem;
+}
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.editor-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+}
+
+.editor-start {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.editor-start .field-label {
+  margin-bottom: 0;
+  flex-shrink: 0;
+}
+
+.editor-start .field {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.editor-start .button-small {
+  flex-shrink: 0;
+}
+
+.editor-hats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+
+@media (min-width: 40rem) {
+  .editor-hats {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+.hat-toggle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.125rem;
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  padding: 0.25rem;
+  font-size: 11px;
+  line-height: 1.2;
+  text-transform: capitalize;
+  color: var(--navy);
+  cursor: pointer;
+}
+
+.hat-toggle:has(.hat-toggle-input:checked) {
+  border: 2px solid var(--navy);
+  background: var(--navy-5);
+  font-weight: 500;
+}
+
+.hat-toggle:has(.hat-toggle-input:focus-visible) {
+  outline: 2px solid var(--navy);
+}
+
+.hat-toggle-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.hat-toggle-art {
+  height: 2rem;
+  width: 2rem;
+  object-fit: contain;
+}
+
+.no-hats {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--ink-80);
+}
+
+.editor-add {
+  align-self: flex-start;
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+
+.read-only-shifts {
+  list-style: none;
+  padding: 0;
+}
+
+.read-only-shift {
+  border-top: 1px solid var(--line);
+  padding: 0.375rem 0;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--ink-80);
+}
+
+.read-only-shift:first-child {
+  border-top: 0;
+}

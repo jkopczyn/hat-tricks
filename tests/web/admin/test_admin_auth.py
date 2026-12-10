@@ -3,7 +3,7 @@
 The token comparison itself is tested in tests/web/test_auth.py.
 """
 
-from tests.web.admin.conftest import SIGN_IN, session_cookie_for, text
+from tests.web.admin.conftest import SIGN_IN, schedule_form, session_cookie_for, text
 from tests.web.conftest import ADMIN_TOKEN
 
 CLOSED = "The admin tool is closed: HAT_TRICKS_ADMIN_TOKEN is not set."
@@ -63,3 +63,19 @@ class TestGating:
         body = text(admin_client.get("/admin"))
         assert 'action="/admin/sign-out"' in body
         assert 'content="noindex, nofollow"' in body
+
+    def test_refuses_every_admin_post_without_a_session(self, client, store):
+        posts = [
+            ("/admin/steals", {"hat": "wizard", "thief": "Ada"}),
+            ("/admin/steals/11111111-1111-4111-8111-111111111111/delete", {}),
+            ("/admin/schedule", schedule_form(version=0)),
+        ]
+        for path, data in posts:
+            response = client.post(path, data=data)
+            assert response.status_code == 303, path
+            assert response.headers["Location"] == SIGN_IN, path
+
+        assert store.list_steal_log() == []
+        assert store.list_people() == []
+        assert store.load_schedule().raw is None
+        assert "You're not signed in. Reload." in text(client.get(SIGN_IN))

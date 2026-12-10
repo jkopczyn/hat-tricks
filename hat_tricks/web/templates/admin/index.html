@@ -83,6 +83,96 @@
     {% endif %}
   </section>
 
+  <section class="admin-section">
+    <h2 class="admin-section-title">Shift schedule</h2>
+    {% if editor.unreadable %}
+      <p class="error" role="alert">
+        The saved schedule can't be read, so the public page is treating it as empty. Saving here replaces it.
+      </p>
+    {% endif %}
+    <p class="muted small editor-intro">
+      Times are Pacific. Each shift runs until the next one starts. Scores recalculate from whatever
+      is saved here. With no shifts, only the pirate tricorn can be stolen, at any time.
+    </p>
+    {% if editor.error %}
+      <p class="error editor-error" role="alert">{{ editor.error }}</p>
+    {% endif %}
+    {% if editor.read_only %}
+      <p class="muted small">{{ env_note }}</p>
+      <ul class="read-only-shifts">
+        {% for shift in read_only_shifts %}
+          <li class="read-only-shift">{{ shift.label }} &middot; {{ shift.hats }}</li>
+        {% else %}
+          <li class="read-only-shift">No shifts.</li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <form class="editor" method="post" action="/admin/schedule">
+        <input type="hidden" name="version" value="{{ editor.version }}" />
+        {% for row in editor.rows %}
+          {% set index = loop.index0 %}
+          <div class="card editor-row">
+            <div class="editor-start">
+              <label class="field-label" for="row-{{ index }}-start">Shift {{ loop.index }}</label>
+              <input
+                class="field"
+                id="row-{{ index }}-start"
+                name="row-{{ index }}-start"
+                type="datetime-local"
+                value="{{ row.start }}"
+              />
+              <button class="button-small" type="submit" name="op" value="remove-{{ index }}">
+                Remove
+              </button>
+            </div>
+            <div class="editor-hats">
+              {% for hat in hats %}
+                <label class="hat-toggle">
+                  <input
+                    class="hat-toggle-input"
+                    type="checkbox"
+                    id="row-{{ index }}-hats-{{ hat.id }}"
+                    name="row-{{ index }}-hats"
+                    value="{{ hat.id }}"
+                    {% if hat.id in row.hats %}checked{% endif %}
+                  />
+                  <img src="{{ hat.art }}" alt="" class="hat-toggle-art" />
+                  <span class="hat-toggle-name">{{ hat.id }}</span>
+                </label>
+              {% endfor %}
+            </div>
+            <label class="no-hats">
+              <input
+                type="checkbox"
+                id="row-{{ index }}-no-hats"
+                name="row-{{ index }}-no-hats"
+                {% if row.no_hats %}checked{% endif %}
+              />
+              No hats this shift
+            </label>
+          </div>
+        {% endfor %}
+
+        <button class="button-small editor-add" type="submit" name="op" value="add">Add shift</button>
+
+        {% if editor.rows %}
+          <div class="form-row">
+            <label class="field-label" for="schedule-end">Last shift ends</label>
+            <input
+              class="field"
+              id="schedule-end"
+              name="end"
+              type="datetime-local"
+              value="{{ editor.end }}"
+            />
+          </div>
+        {% endif %}
+
+        <button class="button" type="submit" name="op" value="save">Save schedule</button>
+      </form>
+    {% endif %}
+  </section>
+
   <form class="sign-out" method="post" action="/admin/sign-out">
     <button class="link-button" type="submit">Sign out</button>
   </form>

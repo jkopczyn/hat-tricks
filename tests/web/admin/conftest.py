@@ -32,6 +32,14 @@ def app_with(settings, store, photos, clock, **changes):
     return app
 
 
+def signed_in_client(app, token: str = "secret"):
+    """A client of this app with a session for the token."""
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session["admin"] = session_cookie_for(token)
+    return client
+
+
 @pytest.fixture
 def closed_client(settings, store, photos, clock):
     """A client of an app with HAT_TRICKS_ADMIN_TOKEN unset."""
@@ -41,8 +49,19 @@ def closed_client(settings, store, photos, clock):
 @pytest.fixture
 def rotated_client(settings, store, photos, clock):
     """A client holding a session for "secret" on an app whose token changed."""
-    app = app_with(settings, store, photos, clock, admin_token="rotated")
-    client = app.test_client()
-    with client.session_transaction() as session:
-        session["admin"] = session_cookie_for("secret")
-    return client
+    return signed_in_client(app_with(settings, store, photos, clock, admin_token="rotated"))
+
+
+def editor_row(start: str, hats: tuple[str, ...] = (), no_hats: bool = False) -> dict:
+    return {"start": start, "hats": hats, "no_hats": no_hats}
+
+
+def schedule_form(rows=(), end: str = "", version: int | str = 0, op: str = "save") -> dict:
+    """The fields the schedule editor's form posts."""
+    fields: dict[str, object] = {"version": str(version), "end": end, "op": op}
+    for index, row in enumerate(rows):
+        fields[f"row-{index}-start"] = row["start"]
+        fields[f"row-{index}-hats"] = list(row["hats"])
+        if row["no_hats"]:
+            fields[f"row-{index}-no-hats"] = "on"
+    return fields
