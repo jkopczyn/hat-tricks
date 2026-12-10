@@ -336,7 +336,7 @@ section {
 
 .card {
   border: 1px solid var(--line);
-  border-radius: 0.5rem;
+  border-radius: 0.75rem;
   background: #fff;
   padding: 1.25rem;
 }
@@ -418,7 +418,7 @@ section {
 
 .hat-choice-name {
   font-size: 0.75rem;
-  line-height: 1.1;
+  line-height: 1.25;
   color: var(--navy);
 }
 
