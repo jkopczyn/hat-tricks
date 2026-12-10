@@ -20,3 +20,7 @@ Notes from the first deployment of the game, recorded 2026-11-08 for later fixes
 - Below the rules, show the players who hold the high score for each inactive hat.
 - Alongside the active-hat leaderboards, show which players have held a hat the longest (longest holding streaks).
 - Grant a point bonus for breaking one of those long holding streaks. The size of the bonus is undetermined.
+
+## Admin tools (added 2026-12-10)
+
+- Merge two player names in the admin, for misspelled self-reports. Wanted, not needed before launch.

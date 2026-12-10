@@ -46,7 +46,7 @@ class OnView:
     ends_at: str  # to_iso
     ends_at_label: str
     # "The shift after that ends at Wed 12:00 PM", or, when the following
-    # shift has no hats, "The next shift with hats starts at Wed 1:00 PM".
+    # shift has no hats, "A shift break starts at Wed 12:00 PM and will end at Wed 1:00 PM".
     next_line: str | None
     kind: Literal["on"] = "on"
 
@@ -203,7 +203,10 @@ def _next_line_for(state: OnState) -> str | None:
     if state.next_ends_at is not None:
         return f"The shift after that ends at {format_shift_time(state.next_ends_at)}"
     if state.next_hats_start is not None:
-        return f"The next shift with hats starts at {format_shift_time(state.next_hats_start)}"
+        return (
+            f"A shift break starts at {format_shift_time(state.ends_at)} "
+            f"and will end at {format_shift_time(state.next_hats_start)}"
+        )
     return None
 
 

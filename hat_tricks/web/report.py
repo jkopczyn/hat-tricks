@@ -44,7 +44,7 @@ PHOTO_TOO_LARGE = "That photo is larger than 10 MB."
 PHOTO_UNREADABLE = "That file isn't a photo we can read."
 TOO_MANY_REPORTS = "Too many reports from this phone. Wait a few minutes."
 
-REPORT_LIMIT = 60
+REPORT_LIMIT = 300
 REPORT_WINDOW = timedelta(minutes=10)
 LIMIT_KEY = "hat_tricks_report_limit"
 

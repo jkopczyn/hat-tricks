@@ -243,11 +243,14 @@ class TestBuildHatTricksView:
         for secret in EVERY_HAT_SECRET:
             assert secret not in serialized
 
-    def test_names_the_next_shift_with_hats_when_the_following_shift_has_none(self) -> None:
+    def test_names_the_break_when_the_following_shift_has_no_hats(self) -> None:
         view = build(at("10:30"), raw_schedule=ZERO_HAT_RAW)
         assert view.state.kind == "on"
         assert view.state.ends_at == to_iso(at("11:00"))
-        assert view.state.next_line == "The next shift with hats starts at Wed 12:00 PM"
+        assert (
+            view.state.next_line
+            == "A shift break starts at Wed 11:00 AM and will end at Wed 12:00 PM"
+        )
         serialized = view_to_json(view)
         # Neither the hatless shift's end nor the crown shift's end is given out.
         for hidden in (at("12:00"), at("13:00")):
