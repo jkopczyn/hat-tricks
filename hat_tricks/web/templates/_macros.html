@@ -1,0 +1,72 @@
+{# Shared pieces of markup. #}
+
+{% macro flashes() %}
+  {% set messages = get_flashed_messages() %}
+  <div class="flashes" role="status">
+    {% for message in messages %}
+      <p class="flash">{{ message }}</p>
+    {% endfor %}
+  </div>
+{% endmacro %}
+
+{% macro hat_radio(hat, checked=False, on_shift=False, name="hat") %}
+  <label class="hat-choice">
+    <input
+      type="radio"
+      name="{{ name }}"
+      value="{{ hat.id }}"
+      class="hat-choice-input"
+      {% if checked %}checked{% endif %}
+    />
+    <img src="{{ hat.art }}" alt="" class="hat-choice-art" />
+    <span class="hat-choice-name">{{ hat.name }}</span>
+    <span class="badge {% if not on_shift %}badge-hidden{% endif %}">On shift</span>
+  </label>
+{% endmacro %}
+
+{% macro hat_card(hat) %}
+  <div class="hat-card">
+    <div class="hat-card-images">
+      <img src="{{ hat.art }}" alt="" class="hat-card-art" />
+      <img src="{{ hat.photo }}" alt="{{ hat.name }}" class="hat-card-photo" />
+    </div>
+    <h3 class="hat-card-name">{{ hat.name }}</h3>
+    <p class="hat-card-last">
+      {%- if hat.last_stolen -%}
+        Last stolen by {{ hat.last_stolen.name }} at {{ hat.last_stolen.at_label }}
+      {%- else -%}
+        Not stolen yet
+      {%- endif -%}
+    </p>
+  </div>
+{% endmacro %}
+
+{% macro leaderboard(title, rows) %}
+  <div class="board">
+    <h3 class="board-title">{{ title }}</h3>
+    {% if rows %}
+      <table class="board-table">
+        <thead>
+          <tr>
+            <th scope="col" class="board-head board-rank">Rank</th>
+            <th scope="col" class="board-head">Name</th>
+            <th scope="col" class="board-head board-number">Steals</th>
+            <th scope="col" class="board-head board-number">Points</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>
+              <td>{{ row.rank }}</td>
+              <td class="board-name">{{ row.name }}</td>
+              <td class="board-number">{{ row.steals }}</td>
+              <td class="board-number">{{ row.points }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="muted small">No steals yet.</p>
+    {% endif %}
+  </div>
+{% endmacro %}

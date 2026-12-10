@@ -1,0 +1,340 @@
+/* Hat Tricks, hand-written from the Tailwind classes the Next.js app used.
+   Section 8.5 of docs/plans/2026-12-10-python-rewrite-plan.md lists the
+   numbers to match: the palette tokens, the four fonts, and the pieces of the
+   Tailwind scale the pages used. There is no dark mode; the reference had none. */
+
+/* ---------- Fonts ---------- */
+
+@font-face {
+  font-family: "Bebas Neue";
+  src: url("/static/fonts/BebasNeue-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("/static/fonts/SpaceGrotesk-300-700.woff2") format("woff2");
+  font-weight: 300 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Space Mono";
+  src: url("/static/fonts/SpaceMono-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Space Mono";
+  src: url("/static/fonts/SpaceMono-700.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Roboto";
+  src: url("/static/fonts/Roboto-500-700.woff2") format("woff2");
+  font-weight: 500 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---------- Tokens ---------- */
+
+:root {
+  --background: #fffbf2;
+  --foreground: #1b1530;
+  --ink: #1b1b1b;
+  --navy: #173059;
+  --meeple: #d8502b;
+  --meeple-dark: #b8431f;
+  --line: rgba(27, 27, 27, 0.12);
+  --ink-70: rgba(27, 27, 27, 0.7);
+  --ink-80: rgba(27, 27, 27, 0.8);
+  --navy-5: rgba(23, 48, 89, 0.05);
+
+  --font-grotesk: "Space Grotesk", system-ui, sans-serif;
+  --font-bebas: "Bebas Neue", system-ui, sans-serif;
+  --font-mono: "Space Mono", ui-monospace, monospace;
+  --font-roboto: "Roboto", system-ui, sans-serif;
+}
+
+/* ---------- Reset (the parts of the Tailwind preflight the pages relied on) ---------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  border: 0 solid var(--line);
+}
+
+* {
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  tab-size: 4;
+}
+
+body {
+  min-height: 100vh;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-grotesk);
+  font-size: 1rem;
+  line-height: 1.5rem;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+img,
+svg,
+video {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+a {
+  color: inherit;
+  text-decoration: inherit;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  background-color: transparent;
+}
+
+button {
+  cursor: pointer;
+}
+
+table {
+  border-collapse: collapse;
+  text-indent: 0;
+}
+
+ul {
+  list-style: none;
+}
+
+summary {
+  cursor: pointer;
+}
+
+/* ---------- Layout ---------- */
+
+.page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 4rem 2rem 5rem;
+}
+
+.page-header {
+  max-width: 820px;
+  margin-bottom: 2.5rem;
+}
+
+.stack {
+  height: 10rem;
+  width: auto;
+  margin-bottom: 1rem;
+}
+
+section {
+  scroll-margin-top: 5rem;
+}
+
+.section {
+  margin-bottom: 3.5rem;
+}
+
+.section:last-child {
+  margin-bottom: 0;
+}
+
+/* ---------- Headings and text ---------- */
+
+.heading {
+  font-family: var(--font-grotesk);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+}
+
+.page-title {
+  font-family: var(--font-grotesk);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  font-size: clamp(34px, 5vw, 56px);
+  color: var(--navy);
+}
+
+.page-intro {
+  margin-top: 1rem;
+  font-size: 1rem;
+  line-height: 1.5rem;
+  color: var(--ink-70);
+}
+
+.section-title {
+  font-family: var(--font-grotesk);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  margin-bottom: 1.25rem;
+  font-size: clamp(24px, 3vw, 34px);
+  color: var(--navy);
+}
+
+.muted {
+  color: var(--ink-70);
+}
+
+.small {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+.note {
+  margin-top: 1.5rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--ink-70);
+}
+
+.error {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--meeple);
+}
+
+/* ---------- Flash messages ---------- */
+
+.flashes:empty {
+  display: none;
+}
+
+.flash {
+  margin-bottom: 1rem;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--meeple);
+  border-radius: 0.5rem;
+  background: #fff;
+  padding: 0.75rem 1rem;
+  color: var(--navy);
+}
+
+/* ---------- Buttons and fields ---------- */
+
+.button {
+  display: inline-block;
+  width: 100%;
+  border-radius: 0.5rem;
+  background: var(--meeple);
+  padding: 0.625rem 1rem;
+  font-family: var(--font-roboto);
+  font-weight: 600;
+  color: #fff;
+  text-align: center;
+  transition: background-color 150ms ease;
+}
+
+.button:hover {
+  background: var(--meeple-dark);
+}
+
+.button:disabled {
+  opacity: 0.6;
+}
+
+@media (min-width: 40rem) {
+  .button-inline {
+    width: auto;
+    min-width: 14rem;
+  }
+}
+
+.button-small {
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  background: #fff;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--ink-80);
+  transition:
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.button-small:hover {
+  border-color: var(--navy);
+  color: var(--navy);
+}
+
+.field {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: #fff;
+  padding: 0.5rem 0.75rem;
+  font-size: 1rem;
+  line-height: 1.5rem;
+  outline: none;
+}
+
+.field:focus {
+  border-color: var(--navy);
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 500;
+  color: var(--ink-80);
+}
+
+.badge {
+  display: inline-block;
+  border-radius: 9999px;
+  padding: 0 0.375rem;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--meeple);
+  color: #fff;
+}
+
+.badge-hidden {
+  visibility: hidden;
+}
+
+.card {
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: #fff;
+  padding: 1.25rem;
+}

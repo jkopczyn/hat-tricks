@@ -1,0 +1,24 @@
+<!doctype html>
+{% import "_macros.html" as ui %}
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{% block title %}Hat Tricks{% endblock %}</title>
+    <meta
+      name="description"
+      content="A hat trick is when you trick someone and take their hat."
+    />
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/site.css') }}" />
+    {% block head %}{% endblock %}
+  </head>
+  <body>
+    {% block body %}
+      <div class="page">
+        {% block flashes %}{{ ui.flashes() }}{% endblock %}
+        {% block content %}{% endblock %}
+      </div>
+    {% endblock %}
+    {% block scripts %}{% endblock %}
+  </body>
+</html>
