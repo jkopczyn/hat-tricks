@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}Report a steal · Hat Tricks{% endblock %}
+
+{% block content %}
+  <header class="page-header">
+    <h1 class="page-title">Report a steal</h1>
+    <p class="page-intro">
+      Say which hat went, who took it, and show us the hat on its new head.
+    </p>
+  </header>
+
+  {% if error %}
+    <p class="error form-error" role="alert">{{ error }}</p>
+  {% endif %}
+
+  <form class="card report-form" method="post" action="/report" enctype="multipart/form-data">
+    <fieldset class="hat-field">
+      <legend class="field-label">Which hat</legend>
+      <div class="hat-grid">
+        {% for choice in choices %}
+          {{ ui.hat_radio(choice.hat, checked=(entered.hat == choice.hat.id), on_shift=choice.on_shift) }}
+        {% endfor %}
+      </div>
+    </fieldset>
+
+    <div class="form-row">
+      <label class="field-label" for="thief">Who stole it</label>
+      <input
+        class="field"
+        id="thief"
+        name="thief"
+        type="text"
+        value="{{ entered.thief }}"
+        maxlength="{{ name_max }}"
+        autocomplete="off"
+        required
+      />
+    </div>
+
+    <div class="form-row">
+      <label class="field-label" for="reporter">Your name</label>
+      <input
+        class="field"
+        id="reporter"
+        name="reporter"
+        type="text"
+        value="{{ entered.reporter }}"
+        maxlength="{{ name_max }}"
+        placeholder="Same as the thief"
+        autocomplete="off"
+      />
+    </div>
+
+    <div class="form-row">
+      <label class="field-label" for="photo">Photo of the steal</label>
+      <input
+        class="field"
+        id="photo"
+        name="photo"
+        type="file"
+        accept="image/*"
+        capture="environment"
+        required
+      />
+      <img id="photo-preview" class="photo-preview" alt="" hidden />
+    </div>
+
+    <button id="report-submit" class="button" type="submit">Report steal</button>
+  </form>
+
+  <p class="note"><a class="link" href="/">Back to the hats</a></p>
+{% endblock %}
+
+{% block scripts %}
+  <script src="{{ url_for('static', filename='js/report.js') }}" defer></script>
+{% endblock %}

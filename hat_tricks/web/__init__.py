@@ -71,6 +71,8 @@ def create_app(
     app.register_blueprint(report.bp)
     app.register_blueprint(admin.bp)
 
+    app.register_error_handler(413, report.too_large)
+
     # The hat art kept its Next.js URLs, so /images/hat-tricks/<id>.svg still works.
     @app.get("/images/<path:filename>")
     def images(filename: str):
