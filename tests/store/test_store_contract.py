@@ -1,4 +1,4 @@
-"""The HatStore contract, run against the fake, SQLite and Postgres.
+"""The HatStore contract, run against the fake, SQLite, GCS JSON and Postgres.
 
 Ported from port:src/lib/store/file.test.ts, with the cases that the Python
 interface changed rewritten as section 7.4 of the plan describes.

@@ -1,7 +1,8 @@
 """What the app needs from wherever steals, people and the schedule are kept.
 
-Two backends implement HatStore: SQLite and Postgres, both through SQLAlchemy
-Core. The tests also run against the in-memory fake in tests/fakes.py.
+Two modules implement HatStore: store/sql.py for SQLite and Postgres, through
+SQLAlchemy Core, and store/gcs_json.py for one JSON object in a GCS bucket.
+The tests also run against the in-memory fake in tests/fakes.py.
 """
 
 import re

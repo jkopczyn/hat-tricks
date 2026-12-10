@@ -9,6 +9,9 @@ import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
+
+from google.api_core.exceptions import NotFound, PreconditionFailed
 
 from hat_tricks.photos.types import PhotoStore, is_photo_id, new_photo_id
 from hat_tricks.score import Steal
@@ -172,3 +175,100 @@ class MemoryPhotoStore(PhotoStore):
     def _check(photo_id: str) -> None:
         if not is_photo_id(photo_id):
             raise ValueError(f"not a photo id: {photo_id!r}")
+
+
+@dataclass
+class FakeGcsObject:
+    data: bytes
+    generation: int
+    content_type: str | None
+
+
+class FakeGcsClient:
+    """Enough of google.cloud.storage.Client for the stores that use it.
+
+    Objects are kept in .objects, keyed by (bucket name, object name), and
+    shared by every bucket and blob this client hands out. Generations count
+    up from 1 across the whole client, as GCS generations only increase.
+
+    before_upload, when set, is called with the blob just before each upload
+    checks its precondition, so a test can make another writer get in first.
+    """
+
+    def __init__(self) -> None:
+        self.objects: dict[tuple[str, str], FakeGcsObject] = {}
+        self.uploads = 0
+        self.before_upload: Callable[[FakeGcsBlob], None] | None = None
+        self._next_generation = 1
+        self._lock = threading.Lock()
+
+    def bucket(self, name: str) -> "FakeGcsBucket":
+        return FakeGcsBucket(self, name)
+
+    def write(self, bucket: str, name: str, data: bytes, content_type: str | None) -> int:
+        """Store an object unconditionally and return its new generation."""
+        with self._lock:
+            generation = self._next_generation
+            self._next_generation += 1
+            self.objects[(bucket, name)] = FakeGcsObject(data, generation, content_type)
+            return generation
+
+
+class FakeGcsBucket:
+    def __init__(self, client: FakeGcsClient, name: str) -> None:
+        self.client = client
+        self.name = name
+
+    def blob(self, name: str) -> "FakeGcsBlob":
+        return FakeGcsBlob(self, name)
+
+
+class FakeGcsBlob:
+    """A blob handle. Like the real one, generation is None until a download or reload."""
+
+    def __init__(self, bucket: FakeGcsBucket, name: str) -> None:
+        self.bucket = bucket
+        self.name = name
+        self.generation: int | None = None
+
+    def _key(self) -> tuple[str, str]:
+        return (self.bucket.name, self.name)
+
+    def _stored(self) -> FakeGcsObject:
+        found = self.bucket.client.objects.get(self._key())
+        if found is None:
+            raise NotFound(f"No such object: {self.bucket.name}/{self.name}")
+        return found
+
+    def download_as_bytes(self, **_kwargs: Any) -> bytes:
+        stored = self._stored()
+        self.generation = stored.generation
+        return stored.data
+
+    def reload(self, **_kwargs: Any) -> None:
+        self.generation = self._stored().generation
+
+    def upload_from_string(
+        self,
+        data: bytes | str,
+        content_type: str = "text/plain",
+        if_generation_match: int | None = None,
+        **_kwargs: Any,
+    ) -> None:
+        client = self.bucket.client
+        if client.before_upload is not None:
+            client.before_upload(self)
+        payload = data.encode("utf-8") if isinstance(data, str) else data
+        with client._lock:
+            client.uploads += 1
+            current = client.objects.get(self._key())
+            current_generation = current.generation if current is not None else 0
+            if if_generation_match is not None and if_generation_match != current_generation:
+                raise PreconditionFailed(
+                    f"if_generation_match={if_generation_match} but the object is at "
+                    f"generation {current_generation}"
+                )
+            generation = client._next_generation
+            client._next_generation += 1
+            client.objects[self._key()] = FakeGcsObject(payload, generation, content_type)
+        self.generation = generation
