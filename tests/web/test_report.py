@@ -15,8 +15,6 @@ from hat_tricks.web.report import (
     PICK_A_HAT,
 )
 
-needs_logic = pytest.mark.xfail(strict=True, reason="until Track B merges")
-
 
 def post_report(client, jpeg=None, **fields):
     data = {"hat": "wizard", "thief": "Ada Lovelace", "reporter": "Grace"}
@@ -37,7 +35,6 @@ def flashes(client):
         return [message for _category, message in session.get("_flashes", [])]
 
 
-@needs_logic
 def test_form_lists_on_shift_hats_first_and_marks_them(client, schedule):
     html = client.get("/report").get_data(as_text=True)
 

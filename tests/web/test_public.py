@@ -1,20 +1,12 @@
-"""The public page at /.
-
-Every test that renders the page is a strict xfail until Track B's view,
-schedule and format bodies are merged; the page cannot be built without them.
-"""
+"""The public page at /."""
 
 import json
 from urllib.parse import urlencode
-
-import pytest
 
 from hat_tricks.hats import HATS
 from hat_tricks.score import Steal
 from tests.web.conftest import RAW_SCHEDULE, ZERO_HAT_SCHEDULE, pacific
 from tests.web.rules_text import RULE_BODIES
-
-needs_logic = pytest.mark.xfail(strict=True, reason="until Track B merges")
 
 
 def add_steal(store, hat_id, name, at, photo_id=None):
@@ -51,7 +43,6 @@ def assert_no_hats(html, hat_ids=None):
         assert f"/images/hat-tricks/{hat.id}." not in html, hat.id
 
 
-@needs_logic
 def test_renders_the_on_shift_hat_and_clock(client, store, schedule, clock):
     add_steal(store, "wizard", "Ada", pacific("2020-01-01T10:05:00"))
 
@@ -65,7 +56,6 @@ def test_renders_the_on_shift_hat_and_clock(client, store, schedule, clock):
     assert 'data-now-iso="2020-01-01T18:30:00.000Z"' in html
 
 
-@needs_logic
 def test_page_keeps_hats_that_are_not_on_shift_out_of_the_on_state_page(client, store, schedule):
     add_steal(store, "wizard", "Ada", pacific("2020-01-01T10:05:00"))
 
@@ -74,7 +64,6 @@ def test_page_keeps_hats_that_are_not_on_shift_out_of_the_on_state_page(client, 
     assert_no_hats(html, {"crown", "fuzzy", "tricorn", "saucer", "slouch"})
 
 
-@needs_logic
 def test_page_keeps_every_hat_out_of_the_off_state_page(client, schedule, clock):
     clock.set(pacific("2020-01-01T09:30:00"))
 
@@ -84,7 +73,6 @@ def test_page_keeps_every_hat_out_of_the_off_state_page(client, schedule, clock)
     assert "stack.svg" in html
 
 
-@needs_logic
 def test_page_keeps_every_hat_out_of_a_zero_hat_shift(client, store, clock):
     assert store.save_schedule(ZERO_HAT_SCHEDULE, 0, "admin")
     clock.set(pacific("2020-01-01T11:30:00"))
@@ -95,7 +83,6 @@ def test_page_keeps_every_hat_out_of_a_zero_hat_shift(client, store, clock):
     assert "Next shift starts at Wed 12:00 PM" in html
 
 
-@needs_logic
 def test_page_never_contains_other_shift_boundaries(client, schedule):
     html = page(client)
 
@@ -108,7 +95,6 @@ def test_page_never_contains_other_shift_boundaries(client, schedule):
         assert forbidden not in html, forbidden
 
 
-@needs_logic
 def test_recent_steals_are_the_only_place_an_off_shift_hat_appears(client, store, schedule):
     add_steal(store, "crown", "Ada", pacific("2020-01-01T10:10:00"))
 
@@ -118,7 +104,6 @@ def test_recent_steals_are_the_only_place_an_off_shift_hat_appears(client, store
     assert_no_hats(without_recent_steals(html), {"crown"})
 
 
-@needs_logic
 def test_shows_the_off_state_message(client, schedule, clock):
     clock.set(pacific("2020-01-01T09:30:00"))
 
@@ -130,7 +115,6 @@ def test_shows_the_off_state_message(client, schedule, clock):
     assert 'data-refresh-at="2020-01-01T18:00:00.000Z"' in html
 
 
-@needs_logic
 def test_shows_the_done_state_with_all_six_leaderboards(client, schedule, clock):
     clock.set(pacific("2020-01-01T15:00:00"))
 
@@ -142,7 +126,6 @@ def test_shows_the_done_state_with_all_six_leaderboards(client, schedule, clock)
     assert "data-refresh-at" not in html
 
 
-@needs_logic
 def test_shows_the_standing_tricorn_when_no_schedule_is_posted(client):
     html = page(client)
 
@@ -151,7 +134,6 @@ def test_shows_the_standing_tricorn_when_no_schedule_is_posted(client):
     assert_no_hats(html, {"wizard", "saucer", "fuzzy", "slouch", "crown"})
 
 
-@needs_logic
 def test_shows_not_stolen_yet_and_last_stolen_by(client, store, schedule):
     html = page(client)
     assert "Not stolen yet" in html
@@ -161,14 +143,12 @@ def test_shows_not_stolen_yet_and_last_stolen_by(client, store, schedule):
     assert "Last stolen by Ada at Wed 10:05 AM" in html
 
 
-@needs_logic
 def test_shows_no_steals_yet_on_an_empty_leaderboard(client, schedule):
     html = page(client)
 
     assert "No steals yet." in html
 
 
-@needs_logic
 def test_copies_the_rules_text_as_written(client):
     html = page(client)
 
@@ -176,7 +156,6 @@ def test_copies_the_rules_text_as_written(client):
         assert body in html
 
 
-@needs_logic
 def test_links_to_the_report_page(client):
     html = page(client)
 
@@ -184,7 +163,6 @@ def test_links_to_the_report_page(client):
     assert "Report a steal" in html
 
 
-@needs_logic
 def test_lists_at_most_twelve_recent_steals_newest_first(client, store, schedule):
     for minute in range(13):
         add_steal(
@@ -203,7 +181,6 @@ def test_lists_at_most_twelve_recent_steals_newest_first(client, store, schedule
     assert section.index("Thief 12") < section.index("Thief 11")
 
 
-@needs_logic
 def test_recent_steal_without_a_photo_shows_the_hat_art(client, store, schedule, photos):
     add_steal(store, "wizard", "Ada", pacific("2020-01-01T10:05:00"))
     with_photo = store.find_or_create_person("Grace")
@@ -217,7 +194,6 @@ def test_recent_steal_without_a_photo_shows_the_hat_art(client, store, schedule,
     assert 'src="/images/hat-tricks/wizard.svg"' in section
 
 
-@needs_logic
 def test_preview_overrides_change_the_schedule_clock_and_steals(client):
     html = page(
         client,
@@ -235,7 +211,6 @@ def test_preview_overrides_change_the_schedule_clock_and_steals(client):
     assert 'data-now-iso="2020-01-01T19:30:00.000Z"' in html
 
 
-@needs_logic
 def test_preview_overrides_are_ignored_in_production(production_app):
     client = production_app.test_client()
 
@@ -245,7 +220,6 @@ def test_preview_overrides_are_ignored_in_production(production_app):
     assert "Wizard hat" not in html
 
 
-@needs_logic
 def test_preview_now_is_ignored_without_a_schedule(client, schedule):
     html = page(client, now="2020-01-01T21:30:00.000Z")
 
