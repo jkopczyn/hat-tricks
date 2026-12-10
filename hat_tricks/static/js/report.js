@@ -1,5 +1,6 @@
-// Two conveniences for the report form: a preview of the chosen photo, and a
-// submit button that cannot be pressed twice while the upload runs.
+// Three conveniences for the report form: a preview of the chosen photo, a
+// check that a hat and a photo were chosen, and a submit button that cannot be
+// pressed twice while the upload runs.
 (function () {
   const form = document.querySelector(".report-form");
   const input = document.getElementById("photo");
@@ -20,7 +21,22 @@
     preview.hidden = false;
   });
 
-  form.addEventListener("submit", function () {
+  form.addEventListener("submit", function (event) {
+    const hatChosen = form.querySelector('input[name="hat"]:checked');
+    const photoChosen = input.files && input.files.length > 0;
+    const problem = !hatChosen ? form.dataset.pickAHat : !photoChosen ? form.dataset.photoRequired : "";
+    if (problem) {
+      event.preventDefault();
+      let shown = document.querySelector(".form-error");
+      if (!shown) {
+        shown = document.createElement("p");
+        shown.className = "error form-error";
+        shown.setAttribute("role", "alert");
+        form.before(shown);
+      }
+      shown.textContent = problem;
+      return;
+    }
     if (!submit) return;
     submit.disabled = true;
     submit.textContent = "Uploading…";

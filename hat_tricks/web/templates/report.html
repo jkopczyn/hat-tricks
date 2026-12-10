@@ -13,7 +13,14 @@
     <p class="error form-error" role="alert">{{ error }}</p>
   {% endif %}
 
-  <form class="card report-form" method="post" action="/report" enctype="multipart/form-data">
+  <form
+    class="card report-form"
+    method="post"
+    action="/report"
+    enctype="multipart/form-data"
+    data-pick-a-hat="{{ pick_a_hat }}"
+    data-photo-required="{{ photo_required }}"
+  >
     <fieldset class="hat-field">
       <legend class="field-label">Which hat</legend>
       <div class="hat-grid">

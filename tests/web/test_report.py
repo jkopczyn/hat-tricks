@@ -1,6 +1,7 @@
 """The self-report form at /report."""
 
 import io
+import re
 from datetime import timedelta
 
 import pytest
@@ -55,6 +56,21 @@ def test_form_lists_all_six_hats(client):
     for hat_id in ("wizard", "saucer", "fuzzy", "slouch", "tricorn", "crown"):
         assert f'value="{hat_id}"' in html
     assert "Spiked crown" in html
+
+
+def test_form_requires_a_hat(client):
+    html = client.get("/report").get_data(as_text=True)
+
+    radios = re.findall(r'<input\s[^>]*type="radio"[^>]*>', html)
+    assert len(radios) == 6
+    assert all(re.search(r"\srequired[\s/>]", radio) for radio in radios)
+
+
+def test_form_gives_the_browser_the_server_messages(client):
+    html = client.get("/report").get_data(as_text=True)
+
+    assert f'data-pick-a-hat="{escape(PICK_A_HAT)}"' in html
+    assert f'data-photo-required="{escape(PHOTO_REQUIRED)}"' in html
 
 
 def test_form_prefills_the_reporter_from_the_cookie(client):

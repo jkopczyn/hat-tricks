@@ -107,6 +107,8 @@ def _form_page(entered: Entered, error: str | None = None, status: int = 200) ->
         entered=entered,
         error=error,
         name_max=NAME_MAX,
+        pick_a_hat=PICK_A_HAT,
+        photo_required=PHOTO_REQUIRED,
     )
     return make_response(html, status)
 
