@@ -125,12 +125,17 @@ gcloud run deploy "$SERVICE" \
   --set-env-vars="APP_ENV=production,HAT_TRICKS_PHOTOS_BUCKET=$BUCKET" \
   --set-secrets="DATABASE_URL=hat-tricks-database-url:latest,HAT_TRICKS_ADMIN_TOKEN=hat-tricks-admin-token:latest,SECRET_KEY=hat-tricks-secret-key:latest" \
   --allow-unauthenticated \
-  --max-instances=3
+  --max-instances=3 \
+  --memory=1Gi \
+  --concurrency=8
 ```
 
 `APP_ENV=production` turns off the preview query parameters and makes the app
 refuse to start without `SECRET_KEY`. The container listens on `$PORT`, which
 Cloud Run sets, and runs one gunicorn worker with eight threads.
+`--concurrency=8` matches those eight threads, so Cloud Run sends an instance
+no more requests than it has threads for. `--memory=1Gi` leaves room for
+decoding photos, which the app does at most two at a time per instance.
 
 To pin the schedule outside the database, add it to the environment variables.
 The admin editor then shows it read only.
@@ -142,6 +147,41 @@ The admin editor then shows it read only.
 The app creates its tables on an empty database the first time it runs. It does
 not migrate tables made by the TypeScript app, so point it at a new Neon
 database rather than the old one.
+
+## Storage without a database
+
+The game data can be kept in a Cloud Storage bucket instead of Postgres. Set
+`HAT_TRICKS_DATA_BUCKET` to a bucket name and leave `DATABASE_URL` unset. The
+app then keeps every person, steal and the schedule in one JSON object in that
+bucket, named `hat-tricks.json` unless `HAT_TRICKS_DATA_OBJECT` gives another
+name. The code for this is in `hat_tricks/store/gcs_json.py`, and the README
+describes the same choice. Every request reads the whole object, which is fine
+for one event's worth of steals. If `DATABASE_URL` is also set, the app uses
+Postgres and ignores the bucket.
+
+The bucket can be the photo bucket from step 3. Photos are stored under the
+`photos/` prefix, so the two do not collide. The service account needs
+`roles/storage.objectUser` on the bucket, which step 4 already grants for the
+photo bucket. For a separate bucket, grant it there too:
+
+```sh
+gcloud storage buckets add-iam-policy-binding "gs://$DATA_BUCKET" \
+  --member="serviceAccount:$SA_EMAIL" \
+  --role=roles/storage.objectUser
+```
+
+With this setup the Neon secret is not needed. Skip `hat-tricks-database-url`
+in step 5, and deploy with the bucket in the environment and without
+`DATABASE_URL` in the secrets:
+
+```sh
+--set-env-vars="APP_ENV=production,HAT_TRICKS_PHOTOS_BUCKET=$BUCKET,HAT_TRICKS_DATA_BUCKET=$BUCKET" \
+--set-secrets="HAT_TRICKS_ADMIN_TOKEN=hat-tricks-admin-token:latest,SECRET_KEY=hat-tricks-secret-key:latest"
+```
+
+In production, one of `DATABASE_URL` and `HAT_TRICKS_DATA_BUCKET` must be
+set. With neither, the app falls back to a SQLite file on the container's own
+disk, and Cloud Run loses that file whenever the instance stops.
 
 ## 8. The custom domain
 
