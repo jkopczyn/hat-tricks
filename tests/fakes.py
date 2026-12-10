@@ -1,0 +1,174 @@
+"""In-memory HatStore and PhotoStore for the tests of every track.
+
+Track C runs its store contract tests against MemoryHatStore as well as the
+SQL store, so the fake and the database are held to the same contract.
+"""
+
+import threading
+import uuid
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime
+
+from hat_tricks.photos.types import PhotoStore, is_photo_id, new_photo_id
+from hat_tricks.score import Steal
+from hat_tricks.store.types import (
+    NAME_MAX,
+    HatStore,
+    LoadedSteals,
+    Person,
+    StealLogRow,
+    StoredSchedule,
+    name_key,
+    normalize_name,
+    public_name,
+)
+from hat_tricks.timeutil import utc_now
+
+
+@dataclass
+class _Record:
+    row: StealLogRow
+    created_at: datetime
+    seq: int
+
+
+class MemoryHatStore(HatStore):
+    """A HatStore kept in lists, with switches that make operations fail."""
+
+    def __init__(
+        self,
+        people: Iterable[Person] = (),
+        schedule_override: str | None = None,
+        clock: Callable[[], datetime] = utc_now,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._people: list[Person] = list(people)
+        self._records: list[_Record] = []
+        self._seq = 0
+        self._schedule_override = schedule_override
+        self._schedule_raw: str | None = None
+        self._schedule_version = 0
+        self._clock = clock
+        self.fail_load_schedule = False
+        self.fail_find_or_create = False
+        self.fail_record_steal = False
+
+    def _sorted_records(self) -> list[_Record]:
+        return sorted(self._records, key=lambda r: (r.row.stolen_at, r.created_at, r.row.id))
+
+    def load_steals(self) -> LoadedSteals:
+        with self._lock:
+            records = self._sorted_records()
+            steals = [
+                Steal(
+                    hat_id=record.row.hat_id,
+                    user_id=record.row.person_id,
+                    stolen_at=record.row.stolen_at,
+                )
+                for record in records
+            ]
+            names = {person.id: public_name(person.name) for person in self._people}
+        return LoadedSteals(steals=steals, names=names)
+
+    def list_steal_log(self) -> list[StealLogRow]:
+        with self._lock:
+            return [record.row for record in reversed(self._sorted_records())]
+
+    def list_people(self) -> list[Person]:
+        with self._lock:
+            return sorted(self._people, key=lambda person: person.name.casefold())
+
+    def find_or_create_person(self, name: str) -> Person:
+        if self.fail_find_or_create:
+            raise RuntimeError("store down")
+        normalized = normalize_name(name)
+        if not normalized:
+            raise ValueError("a name is required")
+        if len(normalized) > NAME_MAX:
+            raise ValueError(f"a name may be at most {NAME_MAX} characters")
+        key = name_key(name)
+        with self._lock:
+            for person in self._people:
+                if name_key(person.name) == key:
+                    return person
+            person = Person(id=str(uuid.uuid4()), name=normalized)
+            self._people.append(person)
+            return person
+
+    def record_steal(self, steal: Steal, recorded_by: str, photo_id: str | None = None) -> str:
+        if self.fail_record_steal:
+            raise RuntimeError("store down")
+        if steal.stolen_at.tzinfo is None:
+            raise ValueError("stolen_at must be timezone-aware")
+        with self._lock:
+            thief = next(
+                (person.name for person in self._people if person.id == steal.user_id), "Someone"
+            )
+            self._seq += 1
+            row = StealLogRow(
+                id=str(uuid.uuid4()),
+                hat_id=steal.hat_id,
+                person_id=steal.user_id,
+                thief=thief,
+                stolen_at=steal.stolen_at,
+                recorded_by=recorded_by,
+                photo_id=photo_id,
+            )
+            self._records.append(_Record(row=row, created_at=self._clock(), seq=self._seq))
+            return row.id
+
+    def delete_steal(self, steal_id: str) -> StealLogRow | None:
+        with self._lock:
+            for index, record in enumerate(self._records):
+                if record.row.id == steal_id:
+                    del self._records[index]
+                    return record.row
+            return None
+
+    def load_schedule(self) -> StoredSchedule:
+        if self.fail_load_schedule:
+            raise RuntimeError("network")
+        with self._lock:
+            if self._schedule_override is not None:
+                return StoredSchedule(raw=self._schedule_override, version=0)
+            return StoredSchedule(raw=self._schedule_raw, version=self._schedule_version)
+
+    def save_schedule(self, json_text: str, expected_version: int, updated_by: str) -> bool:
+        with self._lock:
+            if self._schedule_override is not None:
+                return False
+            if self._schedule_version != expected_version:
+                return False
+            self._schedule_raw = json_text
+            self._schedule_version = expected_version + 1
+            return True
+
+
+class MemoryPhotoStore(PhotoStore):
+    """A PhotoStore kept in a dict, exposed as .photos for assertions."""
+
+    def __init__(self) -> None:
+        self.photos: dict[str, bytes] = {}
+        self._lock = threading.Lock()
+
+    def put(self, jpeg: bytes) -> str:
+        photo_id = new_photo_id()
+        with self._lock:
+            self.photos[photo_id] = jpeg
+        return photo_id
+
+    def get(self, photo_id: str) -> bytes | None:
+        self._check(photo_id)
+        with self._lock:
+            return self.photos.get(photo_id)
+
+    def delete(self, photo_id: str) -> None:
+        self._check(photo_id)
+        with self._lock:
+            self.photos.pop(photo_id, None)
+
+    @staticmethod
+    def _check(photo_id: str) -> None:
+        if not is_photo_id(photo_id):
+            raise ValueError(f"not a photo id: {photo_id!r}")
