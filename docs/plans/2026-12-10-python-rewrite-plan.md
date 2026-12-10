@@ -16,15 +16,16 @@ Five tracks, each done by one agent in its own git worktree on its own branch. T
 | D: Flask web app | `py-d-web` | A merged; B and C merged before its last milestone | after A | about 4 to 6 hours |
 | E: visual check and deploy docs | `py-e-visual` | D merged (deploy docs only need A) | after D (docs after A) | about 2 to 3 hours |
 
-B, C and D run in parallel. D codes against the signatures in section 4 and the in-memory fakes from A, and rebases onto `python` once B and C have merged to run its integration test.
+B, C and D run in parallel. The orchestrator merges Track B one milestone at a time (schedule, then fmt, then score and view, then drafts), and Track D rebases onto `python` after each of those merges. Until the schedule, fmt and view milestones have merged, D works only on the parts that need none of them: settings, image processing, the photo route and admin sign-in, all against the fakes from A. D runs its integration test after C has merged.
 
-Track D is the largest. The orchestrator may run it as two agents, D1 (app factory, config, public page, report flow, photo route, base template, `site.css`) and D2 (admin blueprint, admin templates, `admin.css`). Section 8 gives the file split. If it is one agent, ignore the split.
+Track D is the largest. The orchestrator may run it as two agents, D1 (app factory, config, public page, report flow, photo route, base template, `site.css`) and D2 (admin blueprint, admin templates, `admin.css`). D2 starts only after D1 has committed the app factory, the placeholder blueprints and the base classes in `site.css`. Section 8 gives the file split. If it is one agent, ignore the split.
 
 ### Rules for every track
 
 - Python 3.12. Run everything through `uv`: `uv sync`, `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`. All three must pass before every commit.
 - Write the tests named in your track first, see them fail, then write the code. Commit tests and code together at each milestone listed for the track.
 - Commit messages are conventional (`feat:`, `test:`, `chore:`, `fix:`, `docs:`, `style:`) and end with a blank line and then the line `Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>`.
+- Each track keeps its test fixtures in the `conftest.py` of its own test directory (`tests/core/` for A, `tests/logic/` for B, `tests/store/` for C, `tests/web/` for D). Track A owns `tests/conftest.py`, which holds nothing specific to one track. Shared test helpers that more than one track imports are only `tests/fakes.py` (A) and `tests/logic/decoy_fixture.py` (B).
 - Touch only the files your track owns (listed per track). If you need a change in a file another track owns, or a new dependency, stop that part and tell the orchestrator. Only Track A edits `pyproject.toml` and `uv.lock`.
 - Do not change the shared signatures in section 4. If one is wrong, tell the orchestrator, who will change it on `python` and tell the other tracks.
 - Every `datetime` passed between modules is timezone-aware. Functions that take a datetime raise `ValueError` on a naive one.
@@ -66,6 +67,8 @@ Environment variables. The first six are named in the spec. The two photo variab
 
 `DATABASE_URL` values starting with `postgres://` or `postgresql://` are rewritten to `postgresql+psycopg://` before being passed to SQLAlchemy. Query parameters such as `sslmode=require` pass through.
 
+The user has not yet chosen between Neon Postgres and a JSON store kept in the GCS bucket for the hosted deployment. The Postgres backend is built either way. A GCS JSON `HatStore` would be one extra Track C module behind the same protocol, with its own factory branch and the same contract tests, and is added only if the user picks it.
+
 ## 3. The schedule JSON format
 
 The stored schedule, the `HAT_TRICKS_SCHEDULE` value, and the preview `schedule` query parameter all use the format that `parseSchedule` in `port:src/lib/schedule.ts` reads. Python must accept everything the TypeScript parser accepts, with the two relaxations below, and reject the rest with the same messages.
@@ -80,7 +83,7 @@ Accepted input:
   ^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|([+-])(\d{2}):(\d{2}))$
   ```
 
-  The date and time must be a valid calendar date and time (no February 30, no hour 25, no minute 60, no second 60). Offset hours must be at most 14 and offset minutes at most 59. A fraction of fewer than three digits is padded on the right (`.5` is 500 ms).
+  The date and time must be a valid calendar date and time (no February 30, no hour 25, no minute 60, no second 60). The TS parser detects these by building the date and checking that `Date.UTC` did not roll any field over; Python gets the same result from the `ValueError` that the `datetime` constructor raises. The Python tests use the same five strings as the TS test `rejects calendar-invalid timestamps and out-of-range offsets`. Offset hours must be at most 14 and offset minutes at most 59. A fraction of fewer than three digits is padded on the right (`.5` is 500 ms).
 - `end` must be later than `start`.
 - `hats` is an array of hat ids from `wizard`, `saucer`, `fuzzy`, `slouch`, `tricorn`, `crown`, with no duplicates. **Relaxation:** the array may hold 0 to 6 ids. The TypeScript checks "must not be empty" and "at most two ids" are removed.
 - Shifts are contiguous: each shift's `start` must be the same instant as the previous shift's `end` (offsets may differ). This also rules out overlap and out-of-order shifts.
@@ -96,7 +99,7 @@ Checks run in this order for each entry: object check, `start`, `end`, end after
 - `shift N: start has an out-of-range offset: <value>`
 - `shift N: end must be after start`
 - `shift N: hats must be an array`
-- `shift N: unknown hat id: <json.dumps(entry)>`
+- `shift N: unknown hat id: <json.dumps(entry, separators=(",", ":"), ensure_ascii=False)>` (this matches `JSON.stringify(entry)`, for example `"beanie"` with the quotes)
 - `shift N: duplicate hat id: <id>`
 - `shift N: must start when the previous shift ends (shifts are contiguous)`
 
@@ -456,9 +459,6 @@ from typing import NamedTuple, Protocol
 from hat_tricks.hats import HatId
 from hat_tricks.score import Steal
 
-PEOPLE_MIN_CHARS = 2
-PEOPLE_QUERY_MAX = 100
-PEOPLE_SEARCH_LIMIT = 20
 NAME_MAX = 60  # longest accepted thief or reporter name, after normalize_name
 
 
@@ -466,7 +466,6 @@ NAME_MAX = 60  # longest accepted thief or reporter name, after normalize_name
 class Person:
     id: str  # str(uuid4())
     name: str  # display name: the first spelling seen, after normalize_name
-    email: str | None
 
 
 @dataclass(frozen=True)
@@ -503,12 +502,8 @@ class HatStore(Protocol):
     def load_steals(self) -> LoadedSteals: ...
     def list_steal_log(self) -> list[StealLogRow]: ...
         # newest first: stolen_at desc, then created_at desc, then id desc
-    def find_people(self, query: str) -> list[Person]: ...
-        # name or email contains query, case-insensitive; banned excluded;
-        # sorted by name; at most PEOPLE_SEARCH_LIMIT; blank query -> []
     def list_people(self) -> list[Person]: ...
-        # every person not banned, sorted by name.casefold(); for the datalist
-    def eligible_thief_name(self, person_id: str) -> str | None: ...
+        # every person, sorted by name.casefold(); for the admin datalist
     def find_or_create_person(self, name: str) -> Person: ...
         # matches on name_key; creates with normalize_name(name) when absent.
         # ValueError if normalize_name(name) is empty or longer than NAME_MAX.
@@ -602,14 +597,14 @@ Gunicorn runs `hat_tricks.web:create_app()`.
 
 ### 4.11 Test fakes (A, full): `tests/fakes.py`
 
-- `MemoryHatStore(people: Iterable[Person] = (), schedule_override: str | None = None, clock: Callable[[], datetime] = utc_now)`: implements `HatStore` with lists and a `threading.Lock`. It also has a `fail_load_schedule: bool` attribute; when true, `load_schedule` raises `RuntimeError("network")` (for the admin test that the off-shift check failing does not fail the record).
+- `MemoryHatStore(people: Iterable[Person] = (), schedule_override: str | None = None, clock: Callable[[], datetime] = utc_now)`: implements `HatStore` with lists and a `threading.Lock`. It also has a `fail_load_schedule: bool` attribute; when true, `load_schedule` raises `RuntimeError("network")` (for the admin test that the off-shift check failing does not fail the record), and `fail_find_or_create: bool` and `fail_record_steal: bool` attributes; when true, those methods raise `RuntimeError("store down")` (for the report clean-up test).
 - `MemoryPhotoStore()`: implements `PhotoStore` with a dict; exposes `.photos: dict[str, bytes]`.
 
 Track C's contract tests run against `MemoryHatStore` as well as the SQL store, so the fake and the database agree.
 
 ## 5. Track A: scaffold and shared types
 
-Owner of: deleting the Next.js tree; `pyproject.toml`, `uv.lock`, `.python-version`, `.gitignore`, `.dockerignore`, `Dockerfile`, `README.md`; `hat_tricks/__init__.py`, `hat_tricks/hats.py`, `hat_tricks/timeutil.py`, the stub files listed in section 4 (`schedule.py`, `score.py`, `fmt.py`, `view.py`, `store/__init__.py`, `store/types.py`, `photos/__init__.py`, `photos/types.py`), empty `hat_tricks/web/__init__.py` containing only a `create_app` stub; `hat_tricks/static/images/hat-tricks/*` and `hat_tricks/static/fonts/*` (moved with `git mv`); `tests/__init__.py`, `tests/conftest.py`, `tests/fakes.py`, `tests/test_hats.py`, `tests/test_timeutil.py`, `tests/test_store_types.py`, `tests/test_fakes.py`.
+Owner of: deleting the Next.js tree; `pyproject.toml`, `uv.lock`, `.python-version`, `.gitignore`, `.dockerignore`, `Dockerfile`, `README.md`; `hat_tricks/__init__.py`, `hat_tricks/hats.py`, `hat_tricks/timeutil.py`, the stub files listed in section 4 (`schedule.py`, `score.py`, `fmt.py`, `view.py`, `store/__init__.py`, `store/types.py`, `photos/__init__.py`, `photos/types.py`), empty `hat_tricks/web/__init__.py` containing only a `create_app` stub; `hat_tricks/static/images/hat-tricks/*` and `hat_tricks/static/fonts/*` (moved with `git mv`); `tests/__init__.py`, `tests/conftest.py` (nothing track-specific), `tests/fakes.py`, `tests/core/__init__.py`, `tests/core/conftest.py`, `tests/core/test_hats.py`, `tests/core/test_timeutil.py`, `tests/core/test_store_types.py`, `tests/core/test_fakes.py`.
 
 Steps and commit boundaries:
 
@@ -627,11 +622,11 @@ Steps and commit boundaries:
 
    Run `uv lock` and commit `uv.lock`. Add `.python-version` and `.env.example` listing the variables in section 2 with comments (the schedule example must be made up, like the TS one).
 3. `feat: add hats and Pacific time helpers`. Tests first:
-   - `tests/test_hats.py`, translated from `port:src/lib/hats.test.ts`: `test_lists_the_six_hats_in_order_with_their_names`, `test_points_each_hat_at_its_line_art_and_photo`, `test_recognises_hat_ids` (also `is_hat_id(None)` and `is_hat_id(42)` are false), `test_looks_a_hat_up_by_id`.
-   - `tests/test_timeutil.py` (new; TS had no time tests): `test_to_iso_writes_utc_with_milliseconds`, `test_to_iso_truncates_microseconds`, `test_to_iso_refuses_a_naive_datetime`, `test_to_pacific_wall_in_winter` (`2020-01-03T22:00Z` gives `2020-01-03T14:00`), `test_to_pacific_wall_in_summer` (`2020-07-03T21:00Z` gives `2020-07-03T14:00`), `test_from_pacific_wall_round_trips`, `test_from_pacific_wall_allows_surrounding_whitespace`, `test_from_pacific_wall_rejects_malformed_and_impossible_values` (`"soon"`, `""`, `"2020-02-30T10:00"`, `"2020-01-01T10:00:00"`), `test_from_pacific_wall_uses_the_first_of_two_ambiguous_times` (`2020-11-01T01:30` gives `2020-11-01T08:30Z`), `test_from_pacific_wall_in_the_spring_gap` (`2020-03-08T02:30` gives `2020-03-08T10:30Z`), `test_parse_iso_instant_accepts_z_and_offsets`, `test_parse_iso_instant_treats_a_missing_offset_as_utc`, `test_parse_iso_instant_returns_none_for_junk` (`"not a time"`, `"whenever"`, `None`, `42`).
+   - `tests/core/test_hats.py`, translated from `port:src/lib/hats.test.ts`: `test_lists_the_six_hats_in_order_with_their_names`, `test_points_each_hat_at_its_line_art_and_photo`, `test_recognises_hat_ids` (also `is_hat_id(None)` and `is_hat_id(42)` are false), `test_looks_a_hat_up_by_id`.
+   - `tests/core/test_timeutil.py` (new; TS had no time tests): `test_to_iso_writes_utc_with_milliseconds`, `test_to_iso_truncates_microseconds`, `test_to_iso_refuses_a_naive_datetime`, `test_to_pacific_wall_in_winter` (`2020-01-03T22:00Z` gives `2020-01-03T14:00`), `test_to_pacific_wall_in_summer` (`2020-07-03T21:00Z` gives `2020-07-03T14:00`), `test_from_pacific_wall_round_trips`, `test_from_pacific_wall_allows_surrounding_whitespace`, `test_from_pacific_wall_rejects_malformed_and_impossible_values` (`"soon"`, `""`, `"2020-02-30T10:00"`, `"2020-01-01T10:00:00"`), `test_from_pacific_wall_uses_the_first_of_two_ambiguous_times` (`2020-11-01T01:30` gives `2020-11-01T08:30Z`), `test_from_pacific_wall_in_the_spring_gap` (`2020-03-08T02:30` gives `2020-03-08T10:30Z`), `test_parse_iso_instant_accepts_z_and_offsets`, `test_parse_iso_instant_treats_a_missing_offset_as_utc`, `test_parse_iso_instant_returns_none_for_junk` (`"not a time"`, `"whenever"`, `None`, `42`).
 4. `feat: add the shared types, protocols and test fakes`. All stub files from section 4. Tests first:
-   - `tests/test_store_types.py`: `test_public_name_falls_back_to_someone`, `test_normalize_name_collapses_whitespace`, `test_name_key_ignores_case_and_spacing` (`"  ada   LOVELACE "` and `"Ada Lovelace"` share a key; `"Straße"` and `"STRASSE"` share a key because of casefold).
-   - `tests/test_fakes.py`: `test_memory_store_records_lists_and_deletes`, `test_memory_store_finds_or_creates_by_name_key`, `test_memory_store_checks_the_schedule_version`, `test_memory_photo_store_round_trips`, `test_photo_ids_are_32_hex_characters`.
+   - `tests/core/test_store_types.py`: `test_public_name_falls_back_to_someone`, `test_normalize_name_collapses_whitespace`, `test_name_key_ignores_case_and_spacing` (`"  ada   LOVELACE "` and `"Ada Lovelace"` share a key; `"Straße"` and `"STRASSE"` share a key because of casefold).
+   - `tests/core/test_fakes.py`: `test_memory_store_records_lists_and_deletes`, `test_memory_store_finds_or_creates_by_name_key`, `test_memory_store_failure_switches_raise`, `test_memory_store_checks_the_schedule_version`, `test_memory_photo_store_round_trips`, `test_photo_ids_are_32_hex_characters`.
 5. `chore: add the Dockerfile and README`. Dockerfile:
 
    ```dockerfile
@@ -647,13 +642,13 @@ Steps and commit boundaries:
    CMD exec gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 60 'hat_tricks.web:create_app()'
    ```
 
-   `.dockerignore` excludes `.venv`, `data`, `tests`, `docs`, `.git`, `.claude`. README: one short section with `uv sync`, `uv run flask --app 'hat_tricks.web:create_app()' run --debug`, `uv run pytest`, `uv run ruff check`, and a pointer to `.env.example`. A checks that `docker build .` succeeds if Docker is available; if not, it says so in its report.
+   The tag `ghcr.io/astral-sh/uv:0.12.5` matches the local `uv --version` and was checked to exist on ghcr.io on 2026-12-10. `.dockerignore` excludes `.venv`, `data`, `tests`, `docs`, `.git`, `.claude`. README: one short section with `uv sync`, `uv run flask --app 'hat_tricks.web:create_app()' run --debug`, `uv run pytest`, `uv run ruff check`, and a pointer to `.env.example`. A checks that `docker build .` succeeds if Docker is available; if not, it says so in its report.
 
 Acceptance criteria: the Next.js files are gone; `uv run pytest` passes (stub modules import cleanly; no test calls a stub); `uv run ruff check` and `uv run ruff format --check` pass; every signature in section 4 is present as written; `git log` shows the image and font files as renames.
 
 ## 6. Track B: game logic
 
-Owner of: function bodies in `hat_tricks/schedule.py`, `score.py`, `fmt.py`, `view.py` (types stay as A wrote them); `tests/decoy_fixture.py`, `tests/test_schedule.py`, `tests/test_score.py`, `tests/test_fmt.py`, `tests/test_view.py`.
+Owner of: function bodies in `hat_tricks/schedule.py`, `score.py`, `fmt.py`, `view.py` (types stay as A wrote them); `tests/logic/__init__.py`, `tests/logic/conftest.py`, `tests/logic/decoy_fixture.py`, `tests/logic/test_schedule.py`, `tests/logic/test_score.py`, `tests/logic/test_fmt.py`, `tests/logic/test_view.py`.
 
 Read `port:src/lib/{schedule,score,format,view,time,decoy.fixture}.ts` and their tests fully before starting.
 
@@ -667,7 +662,7 @@ Read `port:src/lib/{schedule,score,format,view,time,decoy.fixture}.ts` and their
 
    Consequences, all of which get tests: during a zero-hat shift the page says "No hats can be stolen right now. Next shift starts at <start of the next shift with hats>."; before the first shift, leading zero-hat shifts are skipped when naming the next start; during or before trailing zero-hat shifts, with no later shift that has hats, the state is `done` ("The game is over." and all six per-hat leaderboards), even though the schedule's last end has not passed; `stealable_hats` returns `()` during a zero-hat shift; `is_off_shift` is true for every hat during a zero-hat shift; the "shift after that" line in the on state names the following shift's end even when the following shift has no hats.
 
-   Scoring is unchanged: every distinct start and end instant in the schedule counts as a shift change, including the boundaries of zero-hat shifts. Section 10 lists this as a decision for the user.
+   Zero-hat shifts do not count for scoring. `shift_changes_between` collects the start and end instants of shifts that have at least one hat, and ignores zero-hat shifts. An instant where a shift with hats meets a zero-hat shift still counts, because it is a boundary of the shift with hats. So a zero-hat shift between two shifts with hats scores like a gap between them, a run of zero-hat shifts adds no changes in its middle, and trailing zero-hat shifts add nothing after the last shift with hats (the page says "The game is over." by then). On schedules with no zero-hat shifts this gives the TS result.
 
 `next_shift` keeps its TypeScript meaning (first shift with start >= now, regardless of hats). `is_off_shift(schedule, hat_id, at)` is `hat_id not in stealable_hats(schedule, at)`.
 
@@ -681,9 +676,9 @@ Read `port:src/lib/{schedule,score,format,view,time,decoy.fixture}.ts` and their
 
 ### 6.2 Tests to write first
 
-`tests/decoy_fixture.py`: port `port:src/lib/decoy.fixture.ts` (`DECOY_SHIFTS`, `DECOY_JSON`, same blocks and hat rotation). Keep its header comment that it must never be edited to resemble the event's schedule.
+`tests/logic/decoy_fixture.py`: port `port:src/lib/decoy.fixture.ts` (`DECOY_SHIFTS`, `DECOY_JSON`, same blocks and hat rotation). Keep its header comment that it must never be edited to resemble the event's schedule.
 
-`tests/test_schedule.py`, one for one from `port:src/lib/schedule.test.ts`:
+`tests/logic/test_schedule.py`, one for one from `port:src/lib/schedule.test.ts`:
 
 - `TestParseSchedule`: `test_parses_a_two_shift_value`, `test_treats_absent_and_blank_values_as_an_empty_schedule`, `test_ignores_unknown_keys_on_an_entry`, `test_accepts_a_valid_leap_day`, `test_rejects_malformed_json`, `test_rejects_a_non_array_top_level`, `test_rejects_an_entry_that_is_not_an_object`, `test_rejects_an_unknown_hat_id_and_names_it`, `test_rejects_overlapping_gapped_and_out_of_order_shifts`, `test_rejects_end_equal_to_start`, `test_rejects_timestamps_without_an_offset`, `test_rejects_calendar_invalid_timestamps_and_out_of_range_offsets`, `test_names_the_failing_entry_by_its_1_based_position`.
   - Changed: the TS case "rejects three hats, no hats, and duplicate hats" becomes three cases: `test_rejects_duplicate_hats`, `test_accepts_a_shift_with_no_hats`, `test_accepts_three_to_six_hats_on_one_shift`.
@@ -691,25 +686,25 @@ Read `port:src/lib/{schedule,score,format,view,time,decoy.fixture}.ts` and their
 - `TestShiftState`: `test_is_a_standing_tricorn_shift_for_an_empty_schedule`, `test_is_on_with_the_next_shift_s_end`, `test_is_on_with_no_next_shift_in_the_last_shift`, `test_is_off_before_the_first_shift`, `test_is_done_at_and_after_the_last_end`.
   - New, for zero-hat shifts, using a schedule of 10:00 to 11:00 wizard, 11:00 to 12:00 no hats, 12:00 to 13:00 crown, 13:00 to 14:00 no hats: `test_is_off_during_a_zero_hat_shift_naming_the_next_shift_with_hats` (at 11:30, off with next start 12:00), `test_is_off_at_the_exact_start_of_a_zero_hat_shift` (at 11:00), `test_is_done_during_a_trailing_zero_hat_shift` (at 13:30), `test_is_on_with_the_following_zero_hat_shift_s_end` (at 10:30, next_ends_at 12:00), `test_skips_leading_zero_hat_shifts_when_naming_the_next_start` (schedule starting with a zero-hat shift 09:00 to 10:00; at 08:00 and at 09:30, off with next start 10:00), `test_is_done_when_no_shift_has_hats`.
 - `TestStealableHats` (new): `test_is_the_standing_tricorn_for_an_empty_schedule`, `test_is_the_current_shift_s_hats`, `test_is_empty_during_a_zero_hat_shift`, `test_is_empty_between_and_after_shifts`, `test_is_off_shift_is_the_negation`.
-- `TestShiftChangesBetween`: `test_counts_a_shared_instant_between_back_to_back_shifts_once`, `test_excludes_from_and_includes_to_by_default`, `test_can_close_from_and_open_to`, `test_can_close_both_ends`, `test_returns_nothing_when_from_is_after_to_or_the_schedule_is_empty`.
+- `TestShiftChangesBetween`: `test_counts_a_shared_instant_between_back_to_back_shifts_once`, `test_excludes_from_and_includes_to_by_default`, `test_can_close_from_and_open_to`, `test_can_close_both_ends`, `test_returns_nothing_when_from_is_after_to_or_the_schedule_is_empty`. New: `test_ignores_the_boundaries_of_zero_hat_shifts` (10 to 11 wizard, 11 to 12 no hats, 12 to 13 no hats, 13 to 14 crown, 14 to 15 no hats; closed bounds over the whole day give 10:00, 11:00, 13:00, 14:00).
 - `TestTheDecoyWeekend`: `test_parses_to_23_shifts`, `test_has_24_shift_changes_across_the_weekend`, `test_is_on_the_overnight_shift_at_sat_03_00`, `test_is_off_before_the_first_shift_on_friday`, `test_is_on_the_last_shift_at_sun_12_50_and_done_at_sun_13_00`, `test_rotates_the_hats_and_puts_two_hats_on_every_third_shift`.
 - `TestDrafts` (new; ported from the save-schedule cases in `port:src/app/admin/actions.test.ts` and from `addShift`): `test_saves_shifts_in_time_order_each_ending_at_the_next_start` (the same draft and expected JSON as the TS action test, compared as parsed JSON), `test_rejects_a_row_without_a_start` (`shift 1 needs`), `test_rejects_a_missing_end` (`the last shift's end needs`), `test_rejects_two_rows_with_the_same_start`, `test_rejects_an_end_before_the_last_start` (`end must be after start`), `test_rejects_an_unknown_hat` (`unknown hat`), `test_accepts_a_row_with_no_hats` (replaces the TS case that expected `hats must not be empty`), `test_clears_with_an_empty_draft` (`"[]"`), `test_draft_from_schedule_round_trips_through_draft_to_json`, `test_add_shift_continues_from_the_last_end_with_the_same_length`, `test_add_shift_appends_a_row_when_times_do_not_parse`.
 
-`tests/test_score.py`, one for one from `port:src/lib/score.test.ts` (`NO_GRACE` becomes `grace=timedelta(0)`):
+`tests/logic/test_score.py`, one for one from `port:src/lib/score.test.ts` (`NO_GRACE` becomes `grace=timedelta(0)`):
 
 - `TestScoreHats`: `test_returns_empty_tallies_when_there_are_no_steals`, `test_gives_theft_points_for_a_steal_with_no_changes_after_it`, `test_gives_1_3_5_for_three_changes_held_through`, `test_restarts_the_streak_when_the_hat_changes_hands_and_comes_back`, `test_gives_a_change_at_the_instant_of_a_steal_to_the_new_thief`, `test_counts_a_change_at_exactly_now_for_the_current_holder`, `test_never_counts_one_change_for_two_holders`, `test_keeps_two_hats_separate_per_hat_and_summed_overall`, `test_ignores_steals_after_now`, `test_scores_a_steal_inside_the_grace_window_from_the_shift_change`, `test_moves_only_the_first_steal_of_a_hat_back_to_a_change`.
-  - New: `test_counts_the_boundaries_of_a_zero_hat_shift_as_shift_changes` (10 to 11 wizard, 11 to 12 no hats, 12 to 13 fuzzy; wizard stolen 10:30, now 12:30; 9 points), `test_scores_a_steal_made_during_a_zero_hat_shift` (same schedule, wizard stolen 11:30, now 11:45: 5 points, because scoring does not check whether the hat was on shift).
+  - New, on the schedule 10 to 11 wizard, 11 to 12 no hats, 12 to 13 no hats, 13 to 14 crown, 14 to 15 no hats: `test_scores_a_zero_hat_shift_like_a_gap_between_shifts` (wizard stolen 10:30, now 13:30: changes 11:00 and 13:00 count, 12:00 does not; 5 + 4 = 9 points), `test_adds_nothing_for_trailing_zero_hat_shifts` (crown stolen 13:30, now 15:30: only 14:00 counts; 6 points), `test_scores_a_steal_made_during_a_zero_hat_shift` (wizard stolen 11:30, now 11:45: 5 points, because scoring does not check whether the hat was on shift).
 - `TestRankTallies`: `test_orders_by_points_then_steals_then_name`, `test_shares_a_rank_on_equal_points_and_steals_then_skips_to_the_position`, `test_falls_back_to_unknown_for_a_missing_name`.
 - `TestLastSteals`: `test_takes_the_latest_steal_per_hat_ignoring_the_future`, `test_breaks_ties_by_input_order_and_keeps_the_recorded_time`.
 - `TestTheDecoyWeekend`: `test_scores_a_friday_steal_through_four_changes`, `test_scores_a_sunday_steal_through_the_20_minute_shifts`, `test_sums_both_thieves_in_the_overall_table`.
 
-`tests/test_fmt.py`, from the format blocks of `port:src/lib/view.test.ts`:
+`tests/logic/test_fmt.py`, from the format blocks of `port:src/lib/view.test.ts`:
 
 - `TestFormatShiftTime`: `test_formats_a_pacific_instant_as_a_short_weekday_and_time`, `test_accepts_a_date_as_well_as_a_string`, `test_uses_plain_spaces_only`.
 - `TestFormatClockTime`: `test_adds_seconds`, `test_uses_plain_spaces_only`.
 - New: `test_formats_midnight_and_noon` (`12:00 AM`, `12:00 PM`), `test_formats_summer_times_in_pdt`.
 
-`tests/test_view.py`, one for one from the rest of `port:src/lib/view.test.ts` (`JSON.stringify(view)` becomes `view_to_json(view)`; `vi.fn()` becomes a list that the callback appends to):
+`tests/logic/test_view.py`, one for one from the rest of `port:src/lib/view.test.ts` (`JSON.stringify(view)` becomes `view_to_json(view)`; `vi.fn()` becomes a list that the callback appends to):
 
 - `TestBuildHatTricksView`: `test_reports_the_server_time`, `test_shows_the_on_shift_hat_with_its_art_and_photo`, `test_names_the_following_shift_s_end_in_the_next_line`, `test_has_no_next_line_in_the_last_shift`, `test_keeps_hats_that_are_not_on_shift_out_of_the_on_state_view`, `test_keeps_every_hat_out_of_the_off_state_view`, `test_lists_all_six_hats_once_the_weekend_is_done`, `test_falls_back_to_the_standing_tricorn_when_the_schedule_does_not_parse`, `test_shows_only_the_standing_tricorn_when_the_schedule_is_unset`, `test_names_the_last_thief_of_a_hat`, `test_has_no_last_thief_for_a_hat_nobody_has_stolen`, `test_ranks_the_per_hat_leaderboard`.
   - New, with a zero-hat shift 11:00 to 12:00 between wizard and crown shifts: `test_renders_a_zero_hat_current_shift_as_off_with_the_next_shift_that_has_hats`, `test_keeps_every_hat_out_of_a_zero_hat_shift_s_view` (same secret list as the off-state test), `test_renders_a_trailing_zero_hat_shift_as_done`.
@@ -719,23 +714,25 @@ Read `port:src/lib/{schedule,score,format,view,time,decoy.fixture}.ts` and their
 
 ### 6.3 Commit boundaries
 
-1. `test: port the schedule tests and the decoy fixture` then `feat: port schedule parsing and shift state with zero-hat shifts` (or one commit with both, once green).
-2. `feat: port scoring and leaderboard ranking` with `tests/test_score.py`.
-3. `feat: port time labels` with `tests/test_fmt.py`.
-4. `feat: port the public view model and preview overrides` with `tests/test_view.py`.
+Each milestone is merged onto `python` by the orchestrator as soon as it is green, so Track D can rebase onto it. Order:
+
+1. `feat: port schedule parsing and shift state with zero-hat shifts` with `tests/logic/test_schedule.py` (without `TestDrafts`) and the decoy fixture.
+2. `feat: port time labels` with `tests/logic/test_fmt.py`.
+3. `feat: port scoring and leaderboard ranking` with `tests/logic/test_score.py` (the view needs it).
+4. `feat: port the public view model and preview overrides` with `tests/logic/test_view.py`.
 5. `feat: add schedule drafts for the editor` with `TestDrafts`.
 
 Acceptance criteria: every TS case in the four test files has a Python counterpart with the name rule from section 1, except the cases this section says were changed; all new cases above exist; `uv run pytest` and ruff pass; no function signature from section 4 changed.
 
 ## 7. Track C: storage and photos
 
-Owner of: `hat_tricks/store/__init__.py` (factory body), `hat_tricks/store/schema.py`, `hat_tricks/store/sql.py`; `hat_tricks/photos/__init__.py` (factory body), `hat_tricks/photos/disk.py`, `hat_tricks/photos/gcs.py`; `tests/test_store_contract.py`, `tests/test_store_sql.py`, `tests/test_photos.py`.
+Owner of: `hat_tricks/store/__init__.py` (factory body), `hat_tricks/store/schema.py`, `hat_tricks/store/sql.py`; `hat_tricks/photos/__init__.py` (factory body), `hat_tricks/photos/disk.py`, `hat_tricks/photos/gcs.py`; `tests/store/__init__.py`, `tests/store/conftest.py`, `tests/store/test_store_contract.py`, `tests/store/test_store_sql.py`, `tests/store/test_photos.py`.
 
 ### 7.1 Schema (`store/schema.py`, SQLAlchemy Core)
 
 One `MetaData` with three tables. Table names match the TS schema. The app expects a new, empty database; it does not migrate the TS app's tables (section 10).
 
-- `person`: `id` String(36) primary key; `name` Text not null; `name_key` Text not null unique; `email` Text unique nullable; `banned` Boolean not null default false; `created_at` UtcDateTime not null.
+- `person`: `id` String(36) primary key; `name` Text not null; `name_key` Text not null unique; `created_at` UtcDateTime not null.
 - `hat_steals`: `id` String(36) primary key; `hat_id` String(16) not null with a check constraint `hat_id IN (<HAT_IDS>)`; `person_id` String(36) not null, foreign key to `person.id` with `ON DELETE CASCADE`; `stolen_at` UtcDateTime not null; `recorded_by` Text nullable; `photo_id` String(32) nullable; `created_at` UtcDateTime not null; index `hat_steals_hat_stolen_at_idx` on (`hat_id`, `stolen_at`).
 - `hat_schedule`: `id` Integer primary key with check `id = 1`; `shifts` Text not null; `version` Integer not null; `updated_by` Text nullable; `updated_at` UtcDateTime not null.
 
@@ -750,7 +747,6 @@ One `MetaData` with three tables. Table names match the TS schema. The app expec
 - `find_or_create_person`: validate, then `INSERT ... ON CONFLICT (name_key) DO NOTHING` (dialect `insert` from `sqlalchemy.dialects.sqlite` or `.postgresql`, picked by `engine.dialect.name`), then `SELECT` by `name_key`.
 - `save_schedule`: if an override is set, return False. Otherwise in one transaction: `UPDATE hat_schedule SET shifts, version = version + 1, updated_by, updated_at WHERE id = 1 AND version = :expected`; if one row changed, return True. If none changed and `expected == 0`, `INSERT (id=1, version=1, ...) ON CONFLICT (id) DO NOTHING` and return whether a row was inserted. Otherwise False. This fixes a TS behavior where a first save succeeded with any expected version.
 - `load_schedule`: override gives `StoredSchedule(override, 0)`; no row gives `StoredSchedule(None, 0)`.
-- `find_people`: `lower(name) LIKE :p ESCAPE '\'` or the same on email, with `%`, `_` and `\` escaped in the query; banned excluded; ordered by name; limit `PEOPLE_SEARCH_LIMIT`. The query is cut to `PEOPLE_QUERY_MAX` characters first.
 - `load_steals` and `list_steal_log` join `person` and order as stated in section 4.7.
 
 ### 7.3 Photos
@@ -761,45 +757,42 @@ One `MetaData` with three tables. Table names match the TS schema. The app expec
 
 ### 7.4 Tests to write first
 
-`tests/test_store_contract.py`, parametrized over a `store` fixture with three params: `memory` (`MemoryHatStore`), `sqlite` (`SqlHatStore` on a file in `tmp_path`), and `postgres` (skipped unless `HAT_TRICKS_TEST_DATABASE_URL` is set; each test uses a fresh schema). Cases ported from `port:src/lib/store/file.test.ts`, keeping names where the behavior carries over:
+`tests/store/test_store_contract.py`, parametrized over a `store` fixture with three params: `memory` (`MemoryHatStore`), `sqlite` (`SqlHatStore` on a file in `tmp_path`), and `postgres` (skipped unless `HAT_TRICKS_TEST_DATABASE_URL` is set; each test uses a fresh schema). Cases ported from `port:src/lib/store/file.test.ts`, keeping names where the behavior carries over:
 
 - `test_is_empty_when_the_database_is_new`
 - `test_creates_the_file_and_its_directory_on_the_first_write` (SQLite only: `sqlite_path` in a missing nested directory)
-- `test_records_lists_and_deletes_steals` (as the TS case; people are created with `find_or_create_person("Ada")`; because `find_or_create_person` refuses blank names, the `Someone` fallback is checked with a person added by a per-backend test helper `add_person(store, Person)` that passes the person to `MemoryHatStore(people=...)` or inserts the row with SQL)
-- `test_keeps_concurrent_writes`
-- `test_searches_people_by_name_or_email_case_insensitively`
-- `test_names_eligible_thieves_and_refuses_unknown_ids`
+- `test_records_lists_and_deletes_steals` (as the TS case, with people created by `find_or_create_person`; the TS check of the `Someone` fallback for a blank name is dropped, because blank names are refused, and `public_name` keeps its unit test in `tests/core/`)
 - `test_saves_the_schedule_with_a_version_check`
 - `test_uses_the_override_schedule_and_refuses_to_replace_it`
-- New: `test_records_the_photo_id`, `test_delete_returns_the_deleted_row`, `test_delete_of_a_missing_id_returns_none`, `test_finds_an_existing_person_by_name_key`, `test_keeps_the_first_spelling_as_the_display_name`, `test_refuses_blank_and_overlong_names`, `test_lists_people_sorted_by_name`, `test_escapes_like_wildcards_in_searches`, `test_refuses_a_first_save_with_a_nonzero_expected_version`, `test_returns_aware_utc_datetimes`, `test_orders_equal_stolen_at_by_creation`.
+- New: `test_records_the_photo_id`, `test_delete_returns_the_deleted_row`, `test_delete_of_a_missing_id_returns_none`, `test_finds_an_existing_person_by_name_key`, `test_keeps_the_first_spelling_as_the_display_name`, `test_refuses_blank_and_overlong_names`, `test_lists_people_sorted_by_name`, `test_refuses_a_first_save_with_a_nonzero_expected_version`, `test_returns_aware_utc_datetimes`, `test_orders_equal_stolen_at_by_creation`.
 
-`tests/test_store_sql.py` (SQLite file in `tmp_path`, two `SqlHatStore` instances with separate engines on the same file):
+`tests/store/test_store_sql.py` (SQLite file in `tmp_path`):
 
-- `test_two_writers_keep_every_steal` (two threads, 25 steals each, through two engines; 50 rows afterwards)
-- `test_two_concurrent_schedule_saves_let_exactly_one_win` (two threads released by a `threading.Barrier`, both with expected version 0; one True, one False, stored version 1, stored text is the winner's)
-- `test_concurrent_find_or_create_makes_one_person` (two threads, same name, same id returned, one row)
+- `test_two_writers_keep_every_steal` (two `SqlHatStore` instances with separate engines on the same file, one thread each, 25 steals each; 50 rows afterwards). This is the only concurrency test.
 - `test_rejects_an_unknown_hat_id_at_the_database` (direct insert of `"beanie"` raises `IntegrityError`)
 - `test_deleting_a_person_deletes_their_steals`
 - `test_open_store_picks_postgres_for_a_database_url` (only checks the dialect of the engine built for a `postgres://` URL, with `create_all` patched out; no server needed)
 
-`tests/test_photos.py`:
+The `postgres` parameter of the contract tests runs only when `HAT_TRICKS_TEST_DATABASE_URL` is set, and is skipped otherwise.
+
+`tests/store/test_photos.py`:
 
 - Disk: `test_disk_round_trips_a_photo`, `test_disk_returns_none_for_a_missing_photo`, `test_disk_delete_ignores_a_missing_photo`, `test_disk_creates_its_directory`, `test_disk_refuses_a_bad_id` (`"../x"`, `"ABC"`, 31 and 33 hex characters).
-- GCS with a fake client (`FakeClient`, `FakeBucket`, `FakeBlob` defined in the test file, raising `google.api_core.exceptions.NotFound`): `test_gcs_uploads_under_the_photos_prefix_as_jpeg`, `test_gcs_round_trips_a_photo`, `test_gcs_returns_none_for_a_missing_photo`, `test_gcs_delete_ignores_a_missing_photo`, `test_gcs_refuses_a_bad_id`, `test_gcs_does_not_create_a_client_until_used`.
+- GCS with a fake client (`FakeClient`, `FakeBucket`, `FakeBlob` defined in the test file, raising `google.api_core.exceptions.NotFound`), two tests: `test_gcs_round_trips_a_photo_under_the_photos_prefix` (object name `photos/<id>.jpg`, content type `image/jpeg`, `get` returns the bytes), `test_gcs_handles_a_missing_photo` (`get` returns `None`, `delete` raises nothing).
 - Factory: `test_open_photo_store_picks_gcs_when_a_bucket_is_set`, `test_open_photo_store_defaults_to_disk`.
 
 ### 7.5 Commit boundaries
 
 1. `feat: add the SQLAlchemy schema and SQLite store` (schema, `sql.py`, contract tests on memory and SQLite).
-2. `test: cover concurrent writers and the schedule version check on SQLite` (plus any fixes).
+2. `test: cover two concurrent SQLite writers` (plus any fixes).
 3. `feat: add Postgres support to the store factory`.
 4. `feat: add disk and GCS photo stores`.
 
-Acceptance criteria: contract tests pass for `memory` and `sqlite`, and for `postgres` when the orchestrator provides a database (optional before the deadline); the concurrency tests pass ten runs in a row (run the file in a shell loop and report the result); no network access is needed by any test.
+Acceptance criteria: contract tests pass for `memory` and `sqlite`, and for `postgres` when the orchestrator provides a database (optional before the deadline); the two-writer test passes ten runs in a row (run it in a shell loop and report the result); no network access is needed by any test.
 
 ## 8. Track D: Flask web app
 
-Owner of: everything under `hat_tricks/web/` except the stub A wrote (D replaces it), `hat_tricks/static/css/`, `hat_tricks/static/js/`, `tests/web/`. Optional split: D1 owns `web/__init__.py`, `web/config.py`, `web/public.py`, `web/report.py`, `web/imaging.py`, `web/photos.py`, `templates/base.html`, `templates/index.html`, `templates/report.html`, `templates/_macros.html`, `static/css/site.css`, `static/js/clock.js`, `static/js/report.js`, and the matching tests; D2 owns `web/auth.py`, `web/admin.py`, `templates/admin/*.html`, `static/css/admin.css`, and the admin tests. D1 lands the app factory first (blueprint registration for `admin` included as an import of `hat_tricks.web.admin.bp`, with D2 starting from a placeholder blueprint file that D1 creates).
+Owner of: everything under `hat_tricks/web/` except the stub A wrote (D replaces it), `hat_tricks/static/css/`, `hat_tricks/static/js/`, `tests/web/`. Optional split: D1 owns `web/__init__.py`, `web/config.py`, `web/public.py`, `web/report.py`, `web/imaging.py`, `web/photos.py`, `templates/base.html`, `templates/index.html`, `templates/report.html`, `templates/_macros.html`, `static/css/site.css`, `static/js/clock.js`, `static/js/report.js`, and the matching tests; D2 owns `web/auth.py`, `web/admin.py`, `templates/admin/*.html`, `static/css/admin.css`, and the admin tests. D1 commits first the app factory, placeholder files for all three blueprints (including `web/admin.py` with an empty `bp`, which D2 then owns), and the base classes in `site.css` (tokens, reset, fonts, container, headings, button, field). D2 starts only after that commit. D1 owns `tests/web/conftest.py`; D2 puts admin-only fixtures in `tests/web/admin/conftest.py` and its tests in `tests/web/admin/`.
 
 ### 8.1 App structure
 
@@ -813,7 +806,7 @@ Owner of: everything under `hat_tricks/web/` except the stub A wrote (D replaces
 - `GET /`: port of `port:src/app/page.tsx`. `now = overrides.now or clock()`; with `preview_overrides(request.args.to_dict(flat=False), settings.app_env)` set, the schedule comes from the override and, when the override has data, steals and names come from it; otherwise from the store. Builds `build_hat_tricks_view` and `build_recent_steals`. In preview mode with data, recent steals are built from the override steals (as `StealLogRow`s with no photo and `recorded_by=None`); in preview mode without data, from the store.
 - Page content in order: stack image, `Hat Tricks` title, intro line, a "Report a steal" link styled as the primary button (to `/report`), flash messages, "On shift now" section, clock section, "Leaderboards" section with the scoring line, "Recent steals" section, "Rules" section. The texts of the existing sections are copied from `page.tsx`, `HatCard.tsx`, `HatClock.tsx`, `Leaderboard.tsx`, `Rules.tsx`.
 - "Recent steals" is `<section id="recent-steals">`: a list of up to 12 items, each with a square thumbnail (`<img loading="lazy">` from `RecentStealView.image`, linking to the full photo when `has_photo`), the thief name, the hat name and the time label. With none: "No steals yet."
-- Clock: `<div id="hat-clock" data-now-iso="..." data-refresh-at="...">` holding the server-rendered label, "This shift ends at ..." and the next line. `refresh_at` is `ends_at` when on, `next_starts_at` when off, absent otherwise. `static/js/clock.js` (deferred) ports `HatClock`: computes the offset between `data-now-iso` and `Date.now()`, updates the label every second with `Intl.DateTimeFormat("en-US", {timeZone: "America/Los_Angeles", weekday: "short", hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true})` and the same normalization as `format.ts`; reloads the page once when the corrected time passes `data-refresh-at` (it records the reloaded-for value in `sessionStorage`, inside try/catch, and does not reload twice for the same value); and reloads every 60 seconds while `document.visibilityState === "visible"`.
+- Clock: `<div id="hat-clock" data-now-iso="..." data-refresh-at="...">` holding the server-rendered label, "This shift ends at ..." and the next line. `refresh_at` is `ends_at` when on, `next_starts_at` when off, absent otherwise. `static/js/clock.js` (deferred) ports `HatClock`: computes the offset between `data-now-iso` and `Date.now()`, updates the label every second with `Intl.DateTimeFormat("en-US", {timeZone: "America/Los_Angeles", weekday: "short", hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true})` and the same normalization as `format.ts`; refreshes the page content once when the corrected time passes `data-refresh-at`, and every 60 seconds while `document.visibilityState === "visible"`. A refresh does not reload the page. It runs `fetch(location.href, {headers: {"X-Requested-With": "refresh"}})`, parses the response with `DOMParser`, and replaces the elements `#on-shift`, `#hat-clock`, `#leaderboards` and `#recent-steals` with their new versions (about 15 lines). The rules section is not touched, so open rule `<details>` stay open and the scroll position stays. After a swap, the script reads `data-now-iso` and `data-refresh-at` again from the new `#hat-clock`. It keeps the last `data-refresh-at` it refreshed for in a variable and does not refresh twice for the same value. A failed fetch is ignored until the next minute. The page template gives the four sections those ids.
 - The page sends the browser only the on-shift hats, the current shift's end and the following shift's end. It never includes the schedule.
 - `GET /photos/<photo_id>.jpg`: 404 unless `is_photo_id` and the store has it; otherwise the bytes with `Content-Type: image/jpeg` and `Cache-Control: public, max-age=31536000, immutable`.
 
@@ -833,8 +826,8 @@ Owner of: everything under `hat_tricks/web/` except the stub A wrote (D replaces
   - no file or empty file: "Add a photo of the steal."
   - file larger than `max_photo_bytes`: "That photo is larger than 10 MB." (a 413 from `MAX_CONTENT_LENGTH` renders the same message through an error handler)
   - Pillow cannot open it: "That file isn't a photo we can read."
-- Processing in `web/imaging.py`, `def process_photo(data: bytes) -> bytes`: call `pillow_heif.register_heif_opener()` once at import; set `Image.MAX_IMAGE_PIXELS = 40_000_000` and treat `DecompressionBombWarning` and `DecompressionBombError` as unreadable; `Image.open`, `ImageOps.exif_transpose`, `convert("RGB")` (flattening alpha onto white), `thumbnail((1600, 1600), Image.Resampling.LANCZOS)`, save as JPEG with `quality=80`, `optimize=True`, and no `exif` or `icc_profile` arguments, so metadata is dropped.
-- On success: `photo_id = photos.put(jpeg)`; `person = store.find_or_create_person(thief)`; `reporter = normalize_name(reporter) or person.name`; `store.record_steal(Steal(hat, person.id, clock()), recorded_by=reporter, photo_id=photo_id)`; set cookie `hat_tricks_name=<reporter>` (max age 365 days, `SameSite=Lax`, `HttpOnly`, `Secure` in production); flash "Thanks. {person.name} stole the {hat name}." (see section 10 for the wording); redirect 303 to `/`. Off-shift reports are recorded the same way; the admin log flags them.
+- Processing in `web/imaging.py`, `def process_photo(data: bytes) -> bytes`: call `pillow_heif.register_heif_opener()` once at import; set `Image.MAX_IMAGE_PIXELS = 40_000_000`; run `Image.open` and `img.load()` inside `with warnings.catch_warnings(): warnings.simplefilter("error", Image.DecompressionBombWarning)`, so an image above the limit raises the warning as an exception and one above twice the limit raises `DecompressionBombError`; both are validation failures with the "isn't a photo we can read" message; then `ImageOps.exif_transpose`, `convert("RGB")` (flattening alpha onto white), `thumbnail((1600, 1600), Image.Resampling.LANCZOS)`, save as JPEG with `quality=80`, `optimize=True`, and no `exif` or `icc_profile` arguments, so metadata is dropped.
+- On success: `photo_id = photos.put(jpeg)`; then, inside `try`, `person = store.find_or_create_person(thief)`; `reporter = normalize_name(reporter) or person.name`; `store.record_steal(Steal(hat, person.id, clock()), recorded_by=reporter, photo_id=photo_id)`; if either store call raises, `photos.delete(photo_id)` is called and the exception is re-raised (the user sees the 500 page and no photo is left without a steal); after that, set cookie `hat_tricks_name` to the reporter name (the entered reporter name, or the thief's name when it was left blank) (max age 365 days, `SameSite=Lax`, `HttpOnly`, `Secure` in production); flash "Thanks. {person.name} stole the {hat name}." (see section 10 for the wording); redirect 303 to `/`. Off-shift reports are recorded the same way; the admin log flags them.
 
 ### 8.4 Admin blueprint (`/admin`)
 
@@ -842,10 +835,10 @@ Owner of: everything under `hat_tricks/web/` except the stub A wrote (D replaces
 - `GET /admin/sign-in`, `POST /admin/sign-in` (error "That's not the admin token."; closed text "The admin tool is closed: HAT_TRICKS_ADMIN_TOKEN is not set." when unset, and POST refused), `POST /admin/sign-out` (clears the session key, redirects to `/`).
 - Every other admin route: a GET without access redirects to `/admin/sign-in`; a POST without access flashes "You're not signed in. Reload." and redirects to `/admin/sign-in` without writing anything.
 - `GET /admin`: port of `port:src/app/admin/page.tsx`, with the sections "Record a steal", "Steals (N)", "Shift schedule", and the sign-out button. Admin pages carry `<meta name="robots" content="noindex, nofollow">`.
-- Record form (`POST /admin/steals`): hat radios for all six with the "On shift" badge (as in `StealForm.tsx`); `thief` text input with `list="known-people"` and a `<datalist id="known-people">` of `store.list_people()` names; `stolen_at` as an optional `datetime-local` input labelled "When (Pacific), leave blank for now". Validation and messages port `recordStealAction`: "Pick which hat was stolen.", "Pick who stole it." (blank thief), "That time isn't valid.", "That time is in the future." (more than 60 seconds ahead). On success: `find_or_create_person`, `record_steal(..., recorded_by="admin")`, flash "{name} stole the {hat}.", and, when `is_off_shift` at `stolen_at` against the stored schedule, also flash "The {hat} wasn't on shift at that time. Delete this steal if that's a mistake." If loading or parsing the schedule fails, log it and still report success. Then redirect 303 to `/admin`. Errors re-render `/admin` with status 400, the entered values and the message.
+- Record form (`POST /admin/steals`): hat radios for all six with the "On shift" badge (as in `StealForm.tsx`), none preselected; `thief` text input with `list="known-people"` and a `<datalist id="known-people">` of `store.list_people()` names; `stolen_at` as an optional `datetime-local` input labelled "When (Pacific), leave blank for now". Validation and messages port `recordStealAction`: "Pick which hat was stolen.", "Pick who stole it." (blank thief), "That time isn't valid.", "That time is in the future." (more than 60 seconds ahead). On success: the thief is resolved with `find_or_create_person`, as in the report form (there is no person search and no eligibility check); `record_steal(..., recorded_by="admin")`, flash "{name} stole the {hat}.", and, when `is_off_shift` at `stolen_at` against the stored schedule, also flash "The {hat} wasn't on shift at that time. Delete this steal if that's a mistake." If loading or parsing the schedule fails, log it and still report success. Then redirect 303 to `/admin`. Errors re-render `/admin` with status 400, the entered values and the message.
 - Steal log: port of `StealLog.tsx`: hat art, thief name, `{hat name} · {time label} · by {recorded_by}`, a thumbnail linking to the photo when there is one, an "Off shift" badge when `is_off_shift(schedule, hat, stolen_at)` against the current schedule (an unreadable schedule counts as empty), and a delete control: `<details><summary>Delete</summary><form method="post" action="/admin/steals/<id>/delete"><button>Yes, delete</button></form></details>`. Empty log: "No steals recorded yet."
 - `POST /admin/steals/<id>/delete`: id must match `^[0-9a-f-]{36}$` (case-insensitive) else flash "That steal is gone."; `row = store.delete_steal(id)`; when `row.photo_id`, `photos.delete(row.photo_id)`; flash "Deleted"; redirect 303 to `/admin`.
-- Schedule editor (`POST /admin/schedule`), server-rendered with no JavaScript. Form fields: `version` (hidden), `row-<i>-start` (`datetime-local`), `row-<i>-hats` (checkboxes, one per hat, any number), `end` (`datetime-local`, shown when there is at least one row), and a submit value `op` that is `save`, `add`, or `remove-<i>`. `web/admin.py` builds a `ScheduleDraft` from the form. `add` and `remove-<i>` re-render the editor with the changed draft (using `add_shift` for `add`) and do not save. `save` runs `draft_to_json`; a `ScheduleParseError` re-renders with the message, first letter capitalized; any other failure gives "That schedule couldn't be read. Reload and try again."; a refused save gives "The schedule couldn't be saved: either someone else changed it since you opened this page, or it is set from outside the app. Reload to see the current one."; success flashes "Schedule saved." and redirects to `/admin`. Rows with no hats show the note "No hats: nothing can be stolen during this shift." The intro text is the TS text with the last sentence kept: "Times are Pacific. Each shift runs until the next one starts. Scores recalculate from whatever is saved here. With no shifts, only the pirate tricorn can be stolen, at any time."
+- Schedule editor (`POST /admin/schedule`), server-rendered with no JavaScript. Form fields: `version` (hidden), `row-<i>-start` (`datetime-local`), `row-<i>-hats` (checkboxes, one per hat, any number), `row-<i>-no-hats` (a checkbox labelled "No hats this shift"), `end` (`datetime-local`, shown when there is at least one row), and a submit value `op` that is `save`, `add`, or `remove-<i>`. `web/admin.py` builds a `ScheduleDraft` from the form. `add` and `remove-<i>` re-render the editor with the changed draft (using `add_shift` for `add`) and do not save. `save` first checks each row: a row with no hats and the "No hats this shift" box unticked fails with "Shift N has no hats. Pick at least one, or tick 'No hats this shift'."; a row with hats and the box ticked fails with "Shift N has hats but is marked 'No hats this shift'.". Then it runs `draft_to_json`; a `ScheduleParseError` re-renders with the message, first letter capitalized; any other failure gives "That schedule couldn't be read. Reload and try again."; a refused save gives "The schedule couldn't be saved: either someone else changed it since you opened this page, or it is set from outside the app. Reload to see the current one."; success flashes "Schedule saved." and redirects to `/admin`. When the editor shows a stored zero-hat shift, its "No hats this shift" box is ticked. Rows added with "Add shift" start with no hats and the box unticked. The intro text is the TS text with the last sentence kept: "Times are Pacific. Each shift runs until the next one starts. Scores recalculate from whatever is saved here. With no shifts, only the pirate tricorn can be stolen, at any time."
 - When `settings.schedule_override` is set, the editor shows the schedule read only (rows and hats as text) with the note "The schedule is set by HAT_TRICKS_SCHEDULE and can't be edited here." and no save button.
 - When the stored schedule does not parse, show the TS alert text "The saved schedule can't be read, so the public page is treating it as empty. Saving here replaces it."
 
@@ -862,7 +855,7 @@ Owner of: everything under `hat_tricks/web/` except the stub A wrote (D replaces
 
 ### 8.6 Tests to write first (`tests/web/`)
 
-`tests/web/conftest.py`: fixtures `settings` (test values, `app_env=None`, `admin_token="secret"`), `store` (`MemoryHatStore`), `photos` (`MemoryPhotoStore`), a mutable `clock` fixture defaulting to `2020-01-01T10:30:00-08:00`, `app`, `client`, `admin_client` (signed in), and a helper `jpeg_bytes(size=(3000, 2000), orientation=None, gps=False, mode="RGB", fmt="JPEG")` that builds an image with Pillow (with EXIF orientation and GPS tags when asked). The schedule fixture is the `RAW_SCHEDULE` from `port:src/lib/view.test.ts`.
+`tests/web/conftest.py`: fixtures `settings` (test values, `app_env=None`, `admin_token="secret"`), `store` (`MemoryHatStore`), `photos` (`MemoryPhotoStore`), a mutable `clock` fixture defaulting to `2020-01-01T10:30:00-08:00`, `app`, `client`, `admin_client` (signed in), and a helper `jpeg_bytes(size=(3000, 2000), orientation=None, gps=False, mode="RGB", fmt="JPEG")` that builds an image with Pillow (with EXIF orientation and GPS tags when asked). The schedule fixture is the `RAW_SCHEDULE` from `port:src/lib/view.test.ts`. The secrecy tests use a fresh client with no pending flash message, and assert that the page has no flash area content, because a flash such as "Thanks. Ada stole the Spiked crown." would name a hat.
 
 - `test_config.py`: `test_reads_every_variable`, `test_defaults_for_local_development`, `test_production_requires_a_secret_key`, `test_development_makes_a_random_secret_key`, `test_rewrites_postgres_urls_for_psycopg`.
 - `test_public.py`:
@@ -872,23 +865,25 @@ Owner of: everything under `hat_tricks/web/` except the stub A wrote (D replaces
   - Preview: `test_preview_overrides_change_the_schedule_clock_and_steals`, `test_preview_overrides_are_ignored_in_production`, `test_preview_now_is_ignored_without_a_schedule`.
   - `test_serves_hat_art_at_the_old_url`, `test_serves_fonts_and_css`.
 - `test_photos_route.py`: `test_serves_a_stored_photo_as_jpeg_with_long_cache`, `test_404_for_a_missing_photo`, `test_404_for_a_malformed_id`.
-- `test_imaging.py`: `test_applies_exif_orientation` (3000x2000 with orientation 6 becomes 1067x1600), `test_resizes_the_long_edge_to_1600`, `test_leaves_small_photos_at_their_size`, `test_strips_exif_and_gps`, `test_converts_png_with_alpha_to_rgb_jpeg`, `test_writes_quality_80_jpeg` (output is JPEG; size is smaller than a quality 95 save of the same image), `test_rejects_bytes_that_are_not_an_image`, `test_rejects_a_decompression_bomb`.
-- `test_report.py`: `test_form_lists_on_shift_hats_first_and_marks_them`, `test_form_lists_all_six_hats`, `test_form_prefills_the_reporter_from_the_cookie`, `test_form_has_a_camera_file_input`, `test_records_a_steal_with_a_photo` (store has one steal at the clock time with `photo_id` set, photos store has a JPEG whose long edge is at most 1600), `test_redirects_to_the_public_page_with_a_confirmation`, `test_sets_the_name_cookie`, `test_reporter_defaults_to_the_thief`, `test_finds_an_existing_person_by_normalized_name`, `test_accepts_an_off_shift_report`, `test_rejects_an_unknown_hat`, `test_rejects_a_blank_thief`, `test_rejects_an_overlong_name`, `test_rejects_a_missing_photo`, `test_rejects_a_file_that_is_not_an_image`, `test_rejects_a_photo_over_10_mb`, `test_keeps_entered_values_after_an_error`, `test_stores_nothing_after_an_error`.
-- `test_admin_auth.py`: ported from `port:src/lib/admin-auth.test.ts`: `test_accepts_only_the_exact_configured_token`, `test_refuses_everything_when_no_token_is_configured`. New: `test_sign_in_page_says_closed_when_no_token_is_set`, `test_sign_in_post_is_refused_when_no_token_is_set`, `test_wrong_token_shows_an_error`, `test_right_token_signs_in_and_redirects`, `test_changing_the_token_signs_everyone_out`, `test_sign_out_clears_the_session`, `test_admin_redirects_to_sign_in_without_a_session`, `test_refuses_every_admin_post_without_a_session` (ported from the `gating` block: record, delete, schedule; store unchanged).
-- `test_admin_steals.py`, ported from `recordStealAction` and `deleteStealAction` cases: `test_records_against_admin_at_now_by_default`, `test_reads_an_entered_time_as_pacific`, `test_warns_but_records_when_the_hat_wasn_t_on_shift`, `test_still_reports_success_if_the_off_shift_check_can_t_read_the_schedule`, `test_rejects_an_unknown_hat`, `test_rejects_a_blank_thief`, `test_rejects_an_invalid_time`, `test_rejects_a_time_in_the_future`. New: `test_creates_a_person_for_a_new_name`, `test_datalist_lists_known_names`, `test_log_flags_off_shift_steals`, `test_log_shows_the_reporter_and_photo`, `test_deletes_a_steal_and_its_photo`, `test_delete_with_a_malformed_id_says_the_steal_is_gone`. The TS "rejects an unknown person" case is dropped because thieves are now found or created by name.
-- `test_admin_schedule.py`, ported from `saveScheduleAction` cases through the form fields: `test_saves_shifts_in_time_order_each_ending_at_the_next_start` (checks the JSON passed to the store and the version), `test_reports_a_refused_save`, `test_rejects_a_row_without_a_start`, `test_rejects_a_missing_end`, `test_rejects_two_rows_with_the_same_start`, `test_rejects_an_end_before_the_last_start`, `test_rejects_an_unknown_hat`, `test_clears_with_an_empty_draft`. Changed: the TS "hats must not be empty" case becomes `test_saves_a_shift_with_no_hats`. The TS "rejects a malformed draft" case becomes `test_rejects_malformed_form_fields` (a non-integer version, a `row-0-hats` value that is not a hat id). New: `test_add_appends_a_row_without_saving`, `test_remove_drops_a_row_without_saving`, `test_editor_is_read_only_with_a_schedule_override`, `test_warns_when_the_saved_schedule_cannot_be_read`.
+- `test_imaging.py`: `test_rejects_an_image_in_the_bomb_warning_range` (with `PIL.Image.MAX_IMAGE_PIXELS` patched to 1,000,000, a 1200x1000 image, which is above the limit and below twice the limit, is refused), `test_applies_exif_orientation` (3000x2000 with orientation 6 becomes 1067x1600), `test_resizes_the_long_edge_to_1600`, `test_leaves_small_photos_at_their_size`, `test_strips_exif_and_gps`, `test_converts_png_with_alpha_to_rgb_jpeg`, `test_writes_quality_80_jpeg` (output is JPEG; size is smaller than a quality 95 save of the same image), `test_rejects_bytes_that_are_not_an_image`, `test_rejects_a_decompression_bomb`.
+- `test_report.py`: `test_form_lists_on_shift_hats_first_and_marks_them`, `test_form_lists_all_six_hats`, `test_form_prefills_the_reporter_from_the_cookie`, `test_form_has_a_camera_file_input`, `test_records_a_steal_with_a_photo` (store has one steal at the clock time with `photo_id` set, photos store has a JPEG whose long edge is at most 1600), `test_redirects_to_the_public_page_with_a_confirmation`, `test_sets_the_name_cookie`, `test_reporter_defaults_to_the_thief`, `test_finds_an_existing_person_by_normalized_name`, `test_accepts_an_off_shift_report`, `test_rejects_an_unknown_hat`, `test_rejects_a_blank_thief`, `test_rejects_an_overlong_name`, `test_rejects_a_missing_photo`, `test_rejects_a_file_that_is_not_an_image`, `test_rejects_a_photo_over_10_mb`, `test_keeps_entered_values_after_an_error`, `test_stores_nothing_after_an_error`, `test_deletes_the_photo_when_recording_fails` (two cases, with `fail_find_or_create` and with `fail_record_steal` set on the fake store: the request fails with 500, the exception reaches the error handler, `MemoryPhotoStore.photos` is empty and the store has no steal).
+- `admin/test_admin_auth.py`: ported from `port:src/lib/admin-auth.test.ts`: `test_accepts_only_the_exact_configured_token`, `test_refuses_everything_when_no_token_is_configured`. New: `test_sign_in_page_says_closed_when_no_token_is_set`, `test_sign_in_post_is_refused_when_no_token_is_set`, `test_wrong_token_shows_an_error`, `test_right_token_signs_in_and_redirects`, `test_changing_the_token_signs_everyone_out`, `test_sign_out_clears_the_session`, `test_admin_redirects_to_sign_in_without_a_session`, `test_refuses_every_admin_post_without_a_session` (ported from the `gating` block: record, delete, schedule; store unchanged).
+- `admin/test_admin_steals.py`, ported from `recordStealAction` and `deleteStealAction` cases: `test_records_against_admin_at_now_by_default`, `test_reads_an_entered_time_as_pacific`, `test_warns_but_records_when_the_hat_wasn_t_on_shift`, `test_still_reports_success_if_the_off_shift_check_can_t_read_the_schedule`, `test_rejects_an_unknown_hat`, `test_rejects_a_blank_thief`, `test_rejects_an_invalid_time`, `test_rejects_a_time_in_the_future`. New: `test_creates_a_person_for_a_new_name`, `test_datalist_lists_known_names`, `test_log_flags_off_shift_steals`, `test_log_shows_the_reporter_and_photo`, `test_deletes_a_steal_and_its_photo`, `test_delete_with_a_malformed_id_says_the_steal_is_gone`. The TS "rejects an unknown person" case and the `findThieves` test are dropped, because thieves are now found or created by name and there is no person search.
+- `admin/test_admin_schedule.py`, ported from `saveScheduleAction` cases through the form fields: `test_saves_shifts_in_time_order_each_ending_at_the_next_start` (checks the JSON passed to the store and the version), `test_reports_a_refused_save`, `test_rejects_a_row_without_a_start`, `test_rejects_a_missing_end`, `test_rejects_two_rows_with_the_same_start`, `test_rejects_an_end_before_the_last_start`, `test_rejects_an_unknown_hat`, `test_clears_with_an_empty_draft`. Changed: the TS "hats must not be empty" case becomes two cases, `test_refuses_a_row_with_no_hats_unless_marked` and `test_saves_a_shift_marked_no_hats`; also new: `test_refuses_a_row_with_hats_marked_no_hats`, `test_shows_a_stored_zero_hat_shift_as_marked`. The TS "rejects a malformed draft" case becomes `test_rejects_malformed_form_fields` (a non-integer version, a `row-0-hats` value that is not a hat id). New: `test_add_appends_a_row_without_saving`, `test_remove_drops_a_row_without_saving`, `test_editor_is_read_only_with_a_schedule_override`, `test_warns_when_the_saved_schedule_cannot_be_read`.
 - `test_integration.py` (after B and C merge): `test_report_flow_end_to_end_on_sqlite_and_disk` (create_app with no injected store, `HAT_TRICKS_DB` and `HAT_TRICKS_PHOTOS_DIR` in `tmp_path`; report, see the steal on `/` and in `/admin`, fetch the photo, delete it as admin, photo gone).
 
 ### 8.7 Commit boundaries
 
-1. `feat: add settings and the Flask app factory` (config tests, factory, static and image routes, base template).
-2. `feat: add the public page and clock script` (public tests, templates, `site.css`, `clock.js`).
-3. `feat: add the photo route and image processing`.
-4. `feat: add the self-report form` (report tests, template, `report.js`).
-5. `feat: add admin sign-in` (auth tests).
+Milestones 1 to 4 need only Track A and the fakes. Milestone 5 onward needs B's schedule, fmt and view milestones merged; rebase onto `python` before starting it and after each later B merge.
+
+1. `feat: add settings and the Flask app factory` (config tests, factory, placeholder blueprints, static and image routes, base template, base classes in `site.css`).
+2. `feat: add image processing and the photo route`.
+3. `feat: add admin sign-in` (auth tests; uses only the fakes and settings).
+4. `feat: add the report form validation and clean-up` (the report tests that do not depend on schedule order, written against the fakes; the on-shift ordering test may stay failing until milestone 5 and is marked `xfail(strict=True)` until then).
+5. `feat: add the public page and clock script` (public tests, templates, rest of `site.css`, `clock.js`), and remove the `xfail` from milestone 4.
 6. `feat: add admin steal recording, log and delete`.
-7. `feat: add the server-rendered schedule editor`.
-8. `test: add the end-to-end report flow on SQLite` (after rebasing onto `python` with B and C merged).
+7. `feat: add the server-rendered schedule editor` (needs B's drafts milestone).
+8. `test: add the end-to-end report flow on SQLite` (after C has merged).
 
 Acceptance criteria: all tests in 8.6 pass; with `uv run flask --app 'hat_tricks.web:create_app()' run`, the pages load with no JavaScript errors in the browser console and work with JavaScript turned off (except the photo preview and the ticking clock); no hat outside the current shift appears in the HTML of `/` except inside `#recent-steals`.
 
@@ -917,9 +912,9 @@ Run the Flask app on port 5100 with `HAT_TRICKS_DB` and `HAT_TRICKS_PHOTOS_DIR` 
 - States, as preview queries using the view test `RAW_SCHEDULE` and two steals: on (10:30), on with two hats (11:30), off (09:30), done (14:30), standing (empty schedule).
 - Pages: `/` for every state; `/admin` on both apps (reference: set the `hat-tricks-admin` cookie to `visual`; Flask: sign in through the form); `/report` and `/admin/sign-in` on Flask only.
 - Widths 390 and 1280, full-page screenshots, clock elements masked.
-- For each page and width: record `document.documentElement.scrollWidth` and fail when it exceeds the viewport width; for a fixed list of selectors (h1, section headings, hat card, card title, leaderboard header cell and row, clock, rules summary, admin section heading, button, input), record computed `font-family`, `font-size`, `font-weight`, `line-height`, `color`, `background-color`, `margin`, `padding`, `border-radius`, and the element's box size, and print the differences between the two apps.
+- For each page and width: save the screenshot pair side by side under `./visual/`, and record `document.documentElement.scrollWidth`, failing when it exceeds the viewport width.
 
-Fix CSS until the remaining differences are only the parts that are new by design (the report button, recent steals, the photo column and off-shift badge in the admin log, the server-rendered editor controls, the datalist thief field) and differences of at most 1 px from font rendering. Look at the screenshot pairs as images, not only at the numbers.
+There is no computed-style comparison. E compares the screenshot pairs by looking at them, fixes CSS until the remaining differences are only the parts that are new by design (the report button, recent steals, the photo column and off-shift badge in the admin log, the server-rendered editor controls, the datalist thief field) and small font-rendering differences, and lists any remaining difference in its report.
 
 ### 9.3 Deploy docs
 
@@ -932,13 +927,13 @@ Fix CSS until the remaining differences are only the parts that are new by desig
 2. `style: match the public page to the reference` and `style: match the admin page to the reference` (one or more commits).
 3. `docs: add Cloud Run and VPS deployment notes` (may be done right after A merges, since it only needs the Dockerfile and section 2).
 
-Acceptance criteria: no page has horizontal overflow at 390 px; the printed style differences are only the expected ones listed above; screenshot pairs for every state and width exist in `./visual/`; E's report lists the remaining differences, each with a reason.
+Acceptance criteria: no page has horizontal overflow at 390 px; the visible differences are only the expected ones listed above; screenshot pairs for every state and width exist in `./visual/`; E's report lists the remaining differences, each with a reason.
 
 ## 10. Choices this plan made that the spec left open
 
 Decisions for the user (implemented as stated, easy to change):
 
-1. **Scoring across zero-hat shifts.** The boundaries of a zero-hat shift count as ordinary shift changes. Holding the wizard from a wizard shift through a zero-hat shift into a crown shift scores two changes (1 + 3). The spec's "nothing scores" could instead mean that changes into or out of a zero-hat shift do not count. Changing this means filtering the change list in `score_hats` and updating `test_counts_the_boundaries_of_a_zero_hat_shift_as_shift_changes`.
+1. **Scoring across zero-hat shifts (decided by the user in review).** Zero-hat shifts do not count for scoring. Their start and end instants are left out of the shift-change list unless the instant is also a boundary of a shift with hats. A zero-hat shift between two shifts with hats scores like a gap between them, and trailing zero-hat shifts add nothing after "The game is over." Tests: `test_scores_a_zero_hat_shift_like_a_gap_between_shifts`, `test_adds_nothing_for_trailing_zero_hat_shifts`, `test_ignores_the_boundaries_of_zero_hat_shifts`.
 2. **Recent steals and secrecy.** The recent steals list shows past steals of hats that are not on shift now (with hat name and photo). The secrecy tests therefore exempt the `#recent-steals` section. Past steals reveal past shifts, not the future schedule.
 3. **`pillow-heif` added** as a dependency so HEIC uploads work.
 4. **Deleting a steal deletes its photo.** The alternative is to keep the photo file unreferenced.
@@ -946,13 +941,16 @@ Decisions for the user (implemented as stated, easy to change):
 Other choices, made without asking:
 
 5. A zero-hat current shift with no later shift that has hats renders as `done` ("The game is over.") even though the schedule continues; the spec allows this. Leading zero-hat shifts are skipped when naming the next start. The "shift after that ends at" line names the following shift even when it has no hats.
-6. The admin "Add shift" row starts with no hats, which is now a valid zero-hat shift, so an admin who forgets to pick hats saves a zero-hat shift. The editor labels such rows "No hats: nothing can be stolen during this shift."
+6. In the admin schedule editor, a row with no hats saves only when its "No hats this shift" box is ticked; otherwise the save fails with a message. This stops an admin who forgot to pick hats from saving a zero-hat shift by mistake (decided by the user in review).
 7. The admin record form uses an optional "When (Pacific)" field instead of the TS "It was earlier" toggle, and the schedule editor uses server round trips for add and remove, so the admin needs no JavaScript.
 8. Photo storage settings are named `HAT_TRICKS_PHOTOS_DIR` and `HAT_TRICKS_PHOTOS_BUCKET`.
 9. The app creates its tables on a new, empty database. It does not migrate tables made by the TS app. Table names are the same as the TS ones, so pointing it at the TS database would fail on the missing `name_key` and `photo_id` columns.
 10. The admin session stores a SHA-256 hash of the token, so rotating `HAT_TRICKS_ADMIN_TOKEN` signs everyone out, as the TS cookie did.
 11. A first schedule save succeeds only with expected version 0 (the TS Postgres store accepted any version on the first save).
 12. The report confirmation reads "Thanks. {thief} stole the {hat}."; the "Report a steal" link is a button under the page intro; "Recent steals" goes between Leaderboards and Rules.
-13. The clock script reloads the whole page (the TS used a client-side refresh), so an open rule or a scroll position may reset once a minute. Scroll position is usually restored by the browser.
+13. The clock script refreshes every 60 seconds and at the shift boundary by fetching the page and replacing the on-shift, clock, leaderboard and recent-steals sections in place, so open rule `<details>` stay open and the scroll position does not move (decided by the user in review).
 14. Names longer than 60 characters are rejected. Preview `now` values without an offset are read as UTC.
 15. Docker runs one gunicorn worker with eight threads (Cloud Run scales by instances); the VPS unit runs two workers with four threads each.
+16. The admin log's off-shift flag is computed at display time against the current schedule, so editing the schedule changes which existing steals are flagged. It is not stored with the steal.
+17. There are no CSRF tokens. Admin and session cookies are `SameSite=Lax`, which stops other sites from sending them with cross-site POST requests. The report form is public and needs no session.
+18. Removed from the TS store interface: person search (`findPeople`), `eligibleThiefName`, the `email` and `banned` columns, and the `PEOPLE_*` constants. Both the report form and the admin form resolve the thief with `find_or_create_person`, and the admin datalist uses `list_people`.
