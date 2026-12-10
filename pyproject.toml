@@ -1,0 +1,44 @@
+[project]
+name = "hat-tricks"
+version = "0.1.0"
+description = "Hat Tricks: a hat-stealing minigame with self-reported steals"
+requires-python = ">=3.12"
+dependencies = [
+    "flask>=3.1",
+    "sqlalchemy>=2.0.36",
+    "pillow>=11.0",
+    "pillow-heif>=0.20",
+    "psycopg[binary]>=3.2.3",
+    "google-cloud-storage>=2.19",
+    "gunicorn>=23.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["hat_tricks"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+visual = [
+    "playwright>=1.49",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+# Prose, not source. ruff format rewrites Python code blocks in Markdown.
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
