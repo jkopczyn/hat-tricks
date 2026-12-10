@@ -159,6 +159,30 @@ class TestDeleteSteal:
         assert photos.photos == {}
         assert "Deleted" in text(admin_client.get("/admin"))
 
+    def test_deletes_the_steal_even_if_its_photo_cannot_be_deleted(
+        self, app, admin_client, store, photos, clock, monkeypatch, caplog
+    ):
+        photo_id = photos.put(b"not really a jpeg")
+        person = store.find_or_create_person("Ada")
+        steal_id = store.record_steal(
+            Steal(hat_id="wizard", user_id=person.id, stolen_at=clock.now),
+            recorded_by="Grace",
+            photo_id=photo_id,
+        )
+
+        def broken_delete(_photo_id):
+            raise OSError("bucket unavailable")
+
+        monkeypatch.setattr(photos, "delete", broken_delete)
+        app.config["PROPAGATE_EXCEPTIONS"] = False
+
+        response = admin_client.post(f"{STEALS}/{steal_id}/delete")
+
+        assert response.status_code == 303
+        assert store.list_steal_log() == []
+        assert "Deleted" in text(admin_client.get("/admin"))
+        assert any(photo_id in record.getMessage() and record.exc_info for record in caplog.records)
+
     def test_delete_with_a_malformed_id_says_the_steal_is_gone(self, admin_client, store, clock):
         person = store.find_or_create_person("Ada")
         store.record_steal(

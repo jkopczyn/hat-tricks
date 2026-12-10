@@ -368,7 +368,12 @@ def delete_steal(steal_id: str) -> Response:
         flash(STEAL_GONE)
         return make_response(redirect(ADMIN_PAGE, code=303))
     if row.photo_id:
-        hat_tricks.photos.delete(row.photo_id)
+        try:
+            hat_tricks.photos.delete(row.photo_id)
+        except Exception:
+            # The steal is already gone, which is what the admin asked for.
+            # A photo left behind is unreachable from the app.
+            current_app.logger.exception("could not delete photo %s", row.photo_id)
     flash(DELETED)
     return make_response(redirect(ADMIN_PAGE, code=303))
 
