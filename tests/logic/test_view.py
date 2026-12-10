@@ -243,6 +243,39 @@ class TestBuildHatTricksView:
         for secret in EVERY_HAT_SECRET:
             assert secret not in serialized
 
+    def test_names_the_next_shift_with_hats_when_the_following_shift_has_none(self) -> None:
+        view = build(at("10:30"), raw_schedule=ZERO_HAT_RAW)
+        assert view.state.kind == "on"
+        assert view.state.ends_at == to_iso(at("11:00"))
+        assert view.state.next_line == "The next shift with hats starts at Wed 12:00 PM"
+        serialized = view_to_json(view)
+        # Neither the hatless shift's end nor the crown shift's end is given out.
+        for hidden in (at("12:00"), at("13:00")):
+            assert to_iso(hidden) not in serialized
+        assert "1:00 PM" not in serialized
+
+    def test_has_no_next_line_when_no_later_shift_has_hats(self) -> None:
+        raw = json.dumps(
+            [
+                {
+                    "start": "2020-01-01T10:00:00-08:00",
+                    "end": "2020-01-01T11:00:00-08:00",
+                    "hats": ["wizard"],
+                },
+                {
+                    "start": "2020-01-01T11:00:00-08:00",
+                    "end": "2020-01-01T12:00:00-08:00",
+                    "hats": [],
+                },
+            ]
+        )
+        view = build(at("10:30"), raw_schedule=raw)
+        assert view.state.kind == "on"
+        assert view.state.next_line is None
+        serialized = view_to_json(view)
+        assert to_iso(at("12:00")) not in serialized
+        assert "12:00 PM" not in serialized
+
     def test_renders_a_trailing_zero_hat_shift_as_done(self) -> None:
         view = build(at("13:30"), raw_schedule=ZERO_HAT_RAW)
         assert view.state.kind == "done"

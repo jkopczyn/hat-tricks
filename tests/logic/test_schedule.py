@@ -265,11 +265,29 @@ class TestShiftState:
     def test_is_done_during_a_trailing_zero_hat_shift(self) -> None:
         assert shift_state(ZERO_HAT_SCHEDULE, at("13:30")).kind == "done"
 
-    def test_is_on_with_the_following_zero_hat_shift_s_end(self) -> None:
+    def test_is_on_with_the_next_start_with_hats_after_a_following_zero_hat_shift(
+        self,
+    ) -> None:
         state = shift_state(ZERO_HAT_SCHEDULE, at("10:30"))
         assert state.kind == "on"
         assert state.ends_at == at("11:00")
+        assert state.next_ends_at is None
+        assert state.next_hats_start == at("12:00")
+
+    def test_is_on_with_no_next_instant_when_no_later_shift_has_hats(self) -> None:
+        schedule = parsed(
+            shift("10:00", "11:00", ["wizard"]),
+            shift("11:00", "12:00", []),
+        )
+        state = shift_state(schedule, at("10:30"))
+        assert state.kind == "on"
+        assert state.next_ends_at is None
+        assert state.next_hats_start is None
+
+    def test_gives_no_next_start_when_the_following_shift_has_hats(self) -> None:
+        state = shift_state(self.back_to_back, at("10:30"))
         assert state.next_ends_at == at("12:00")
+        assert state.next_hats_start is None
 
     def test_skips_leading_zero_hat_shifts_when_naming_the_next_start(self) -> None:
         schedule = parsed(

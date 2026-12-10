@@ -45,7 +45,9 @@ class OnView:
     hats: tuple[HatCardView, ...]
     ends_at: str  # to_iso
     ends_at_label: str
-    next_line: str | None  # "The shift after that ends at Wed 12:00 PM"
+    # "The shift after that ends at Wed 12:00 PM", or, when the following
+    # shift has no hats, "The next shift with hats starts at Wed 1:00 PM".
+    next_line: str | None
     kind: Literal["on"] = "on"
 
 
@@ -185,7 +187,7 @@ def _build_state_view(state: ShiftState, card: Callable[[HatId], HatCardView]) -
             hats=tuple(card(hat_id) for hat_id in state.hats),
             ends_at=to_iso(state.ends_at),
             ends_at_label=format_shift_time(state.ends_at),
-            next_line=_next_line_for(state.next_ends_at),
+            next_line=_next_line_for(state),
         )
     if state.kind == "standing":
         return StandingView(hats=tuple(card(hat_id) for hat_id in state.hats))
@@ -197,10 +199,12 @@ def _build_state_view(state: ShiftState, card: Callable[[HatId], HatCardView]) -
     return DoneView()
 
 
-def _next_line_for(next_ends_at: datetime | None) -> str | None:
-    if next_ends_at is None:
-        return None
-    return f"The shift after that ends at {format_shift_time(next_ends_at)}"
+def _next_line_for(state: OnState) -> str | None:
+    if state.next_ends_at is not None:
+        return f"The shift after that ends at {format_shift_time(state.next_ends_at)}"
+    if state.next_hats_start is not None:
+        return f"The next shift with hats starts at {format_shift_time(state.next_hats_start)}"
+    return None
 
 
 def build_recent_steals(

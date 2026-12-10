@@ -31,7 +31,11 @@ Schedule = tuple[Shift, ...]
 class OnState:
     hats: tuple[HatId, ...]  # never empty
     ends_at: datetime
+    # The end of the following shift, when that shift has hats.
     next_ends_at: datetime | None
+    # When the following shift has no hats: the start of the next shift that
+    # has hats, or None when there is none.
+    next_hats_start: datetime | None = None
     kind: Literal["on"] = "on"
 
 
@@ -190,10 +194,18 @@ def shift_state(schedule: Schedule, now: datetime) -> ShiftState:
     for index, shift in enumerate(schedule):
         if shift.start <= now < shift.end and shift.hats:
             following = schedule[index + 1] if index + 1 < len(schedule) else None
+            if following is None or following.hats:
+                return OnState(
+                    hats=shift.hats,
+                    ends_at=shift.end,
+                    next_ends_at=following.end if following else None,
+                )
+            later = next((later for later in schedule[index + 1 :] if later.hats), None)
             return OnState(
                 hats=shift.hats,
                 ends_at=shift.end,
-                next_ends_at=following.end if following else None,
+                next_ends_at=None,
+                next_hats_start=later.start if later else None,
             )
 
     for shift in schedule:
