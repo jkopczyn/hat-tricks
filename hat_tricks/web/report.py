@@ -79,8 +79,10 @@ class ReportLimit:
 
 
 def _client_address() -> str:
+    # The last X-Forwarded-For entry is the one the proxy in front of the app
+    # appended (Cloud Run adds exactly one); earlier entries are client-supplied.
     route = request.access_route
-    return route[0] if route else (request.remote_addr or "")
+    return route[-1] if route else (request.remote_addr or "")
 
 
 @dataclass(frozen=True)

@@ -269,7 +269,7 @@ def test_limits_each_client_address_separately(client, jpeg_bytes):
             "/report",
             data={"hat": "wizard", "thief": "Ada", "photo": (io.BytesIO(photo), "a.jpg")},
             content_type="multipart/form-data",
-            headers={"X-Forwarded-For": "203.0.113.5, 10.0.0.1"},
+            headers={"X-Forwarded-For": "10.0.0.1, 203.0.113.5"},
         )
 
     def post_from(forwarded_for):
