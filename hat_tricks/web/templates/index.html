@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block flashes %}{% endblock %}
+
+{% block content %}
+  <header class="page-header">
+    <img src="/images/hat-tricks/stack.svg" alt="" class="stack" />
+    <h1 class="page-title">Hat Tricks</h1>
+    <p class="page-intro">A hat trick is when you trick someone and take their hat.</p>
+    <p class="report-link">
+      <a class="button button-inline" href="/report">Report a steal</a>
+    </p>
+  </header>
+
+  {{ ui.flashes() }}
+
+  <section class="section" id="on-shift">
+    <h2 class="section-title">On shift now</h2>
+    {% if view.state.kind in ("on", "standing") %}
+      <div class="hat-cards">
+        {% for hat in view.state.hats %}{{ ui.hat_card(hat) }}{% endfor %}
+      </div>
+    {% elif view.state.kind == "off" %}
+      <p class="muted">No hats can be stolen right now. Next shift starts at {{ view.state.next_starts_at_label }}.</p>
+    {% else %}
+      <p class="muted">The game is over.</p>
+    {% endif %}
+    {% if view.state.kind == "standing" %}
+      <p class="muted standing-note">No shift schedule is posted, so this hat can be stolen at any time.</p>
+    {% endif %}
+  </section>
+
+  <section class="section">
+    <div
+      id="hat-clock"
+      data-now-iso="{{ view.now_iso }}"
+      {% if refresh_at %}data-refresh-at="{{ refresh_at }}"{% endif %}
+    >
+      <p class="clock">{{ view.now_label }}</p>
+      {% if view.state.kind == "on" %}
+        <p class="muted clock-line">This shift ends at {{ view.state.ends_at_label }}</p>
+        {% if view.state.next_line %}
+          <p class="muted clock-line">{{ view.state.next_line }}</p>
+        {% endif %}
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="section" id="leaderboards">
+    <h2 class="section-title">Leaderboards</h2>
+    <div class="boards">
+      {{ ui.leaderboard("Overall", view.overall) }}
+      {% for board in view.per_hat %}{{ ui.leaderboard(board.name, board.rows) }}{% endfor %}
+    </div>
+    <p class="note">5 points per theft, plus points for every shift change you hold a hat through: 1, then 3, then 5, and so on.</p>
+  </section>
+
+  <section class="section" id="recent-steals">
+    <h2 class="section-title">Recent steals</h2>
+    {% if recent %}
+      <ul class="steal-grid">
+        {% for steal in recent %}
+          <li class="steal">
+            {% if steal.has_photo %}
+              <a href="{{ steal.image }}">
+                <img src="{{ steal.image }}" alt="" class="steal-photo" loading="lazy" />
+              </a>
+            {% else %}
+              <img src="{{ steal.image }}" alt="" class="steal-photo steal-art" loading="lazy" />
+            {% endif %}
+            <p class="steal-thief">{{ steal.thief }}</p>
+            <p class="muted small">{{ steal.hat_name }}</p>
+            <p class="muted small">{{ steal.at_label }}</p>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">No steals yet.</p>
+    {% endif %}
+  </section>
+
+  <section class="section">
+    <h2 class="section-title">Rules</h2>
+    {% include "_rules.html" %}
+  </section>
+{% endblock %}
+
+{% block scripts %}
+  <script src="{{ url_for('static', filename='js/clock.js') }}" defer></script>
+{% endblock %}

@@ -431,3 +431,214 @@ section {
 .photo-preview[hidden] {
   display: none;
 }
+
+/* ---------- The public page ---------- */
+
+@media (min-width: 48rem) {
+  .page-intro {
+    font-size: 1.125rem;
+    line-height: 1.75rem;
+  }
+}
+
+.report-link {
+  margin-top: 1.5rem;
+}
+
+.hat-cards {
+  display: grid;
+  gap: 1.25rem;
+}
+
+@media (min-width: 40rem) {
+  .hat-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.hat-card {
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: #fff;
+  padding: 1.25rem;
+}
+
+.hat-card-images {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.hat-card-art,
+.hat-card-photo {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+}
+
+.hat-card-art {
+  object-fit: contain;
+}
+
+.hat-card-photo {
+  border-radius: 0.375rem;
+  object-fit: cover;
+}
+
+.hat-card-name {
+  font-family: var(--font-grotesk);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  margin-top: 1rem;
+  font-size: 22px;
+  color: var(--navy);
+}
+
+.hat-card-last {
+  margin-top: 0.25rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--ink-70);
+}
+
+.standing-note {
+  margin-top: 1.25rem;
+}
+
+.clock {
+  font-family: var(--font-bebas);
+  font-weight: 400;
+  font-size: clamp(32px, 6vw, 52px);
+  line-height: 1.1;
+  color: var(--navy);
+}
+
+.clock-line {
+  margin-top: 0.5rem;
+}
+
+/* ---------- Leaderboards ---------- */
+
+.boards {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+}
+
+.board-title {
+  font-family: var(--font-grotesk);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  margin-bottom: 0.75rem;
+  font-size: 22px;
+  color: var(--navy);
+}
+
+.board-table {
+  width: 100%;
+  font-size: 15px;
+}
+
+.board-head {
+  padding: 0.5rem 0.75rem;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-70);
+  text-align: left;
+}
+
+.board-rank {
+  width: 4rem;
+}
+
+.board-table th.board-number {
+  width: 6rem;
+  text-align: right;
+}
+
+.board-table td {
+  padding: 0.5rem 0.75rem;
+}
+
+.board-table td.board-number {
+  text-align: right;
+}
+
+.board-table tbody tr {
+  border-top: 1px solid var(--line);
+}
+
+.board-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ---------- Recent steals ---------- */
+
+.steal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+@media (min-width: 40rem) {
+  .steal-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.steal {
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: #fff;
+  padding: 0.75rem;
+}
+
+.steal-photo {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 0.375rem;
+  object-fit: cover;
+}
+
+.steal-art {
+  object-fit: contain;
+}
+
+.steal-thief {
+  margin-top: 0.5rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* ---------- Rules ---------- */
+
+.rules {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.rule {
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: #fff;
+  padding: 1rem 1.25rem;
+}
+
+.rule-title {
+  font-family: var(--font-grotesk);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  font-size: 20px;
+  color: var(--navy);
+}
+
+.rule-body {
+  margin-top: 0.75rem;
+  color: var(--ink-70);
+}
