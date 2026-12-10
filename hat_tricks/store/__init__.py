@@ -1,4 +1,4 @@
-"""Opening the store. Track C writes the body.
+"""Opening the store.
 
 The backend modules are imported inside the function so that importing
 hat_tricks.store.types does not pull in SQLAlchemy engines.
@@ -14,4 +14,11 @@ def open_store(
 
     The SQLite parent directory is created. The schema is created if missing.
     """
-    raise NotImplementedError
+    from hat_tricks.store import sql
+
+    if database_url:
+        engine = sql.create_postgres_engine(database_url)
+    else:
+        engine = sql.create_sqlite_engine(sqlite_path)
+    sql.create_schema(engine)
+    return sql.SqlHatStore(engine, schedule_override=schedule_override)

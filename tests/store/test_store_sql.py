@@ -13,6 +13,7 @@ from sqlalchemy import delete, insert
 from sqlalchemy.exc import IntegrityError
 
 from hat_tricks.score import Steal
+from hat_tricks.store import open_store
 from hat_tricks.store.schema import hat_steals, person
 from hat_tricks.store.sql import SqlHatStore, create_schema, create_sqlite_engine
 from hat_tricks.timeutil import utc_now
@@ -79,4 +80,29 @@ def test_deleting_a_person_deletes_their_steals(tmp_path: Path) -> None:
     with store.engine.begin() as connection:
         connection.execute(delete(person).where(person.c.id == thief.id))
     assert store.list_steal_log() == []
+    store.engine.dispose()
+
+
+def test_open_store_picks_postgres_for_a_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list[object] = []
+    monkeypatch.setattr("hat_tricks.store.sql.create_schema", lambda engine: created.append(engine))
+    store = open_store(
+        database_url="postgres://user:pw@db.example.com:5432/hats?sslmode=require",
+        sqlite_path="/nonexistent/should-not-be-touched.db",
+        schedule_override=None,
+    )
+    assert isinstance(store, SqlHatStore)
+    assert store.engine.dialect.name == "postgresql"
+    assert store.engine.dialect.driver == "psycopg"
+    assert store.engine.url.query.get("sslmode") == "require"
+    assert created == [store.engine]
+
+
+def test_open_store_defaults_to_sqlite(tmp_path: Path) -> None:
+    path = tmp_path / "nested" / "hat-tricks.db"
+    store = open_store(database_url=None, sqlite_path=str(path), schedule_override="[]")
+    assert isinstance(store, SqlHatStore)
+    assert store.engine.dialect.name == "sqlite"
+    assert store.load_schedule().raw == "[]"
+    assert path.exists()
     store.engine.dispose()
