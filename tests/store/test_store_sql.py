@@ -1,0 +1,82 @@
+"""Behavior of the SQL store that only the database has: locking, constraints.
+
+These tests use a SQLite file in tmp_path. They need no server and no network.
+"""
+
+import threading
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from sqlalchemy import delete, insert
+from sqlalchemy.exc import IntegrityError
+
+from hat_tricks.score import Steal
+from hat_tricks.store.schema import hat_steals, person
+from hat_tricks.store.sql import SqlHatStore, create_schema, create_sqlite_engine
+from hat_tricks.timeutil import utc_now
+
+AT = datetime(2020, 1, 3, 22, 0, tzinfo=UTC)
+STEALS_PER_WRITER = 25
+
+
+def open_sqlite_store(path: Path) -> SqlHatStore:
+    engine = create_sqlite_engine(path)
+    create_schema(engine)
+    return SqlHatStore(engine)
+
+
+def test_two_writers_keep_every_steal(tmp_path: Path) -> None:
+    path = tmp_path / "hat-tricks.db"
+    setup = open_sqlite_store(path)
+    thief = setup.find_or_create_person("Ada")
+    writers = [open_sqlite_store(path), open_sqlite_store(path)]
+    failures: list[BaseException] = []
+
+    def write(store: SqlHatStore) -> None:
+        try:
+            for _ in range(STEALS_PER_WRITER):
+                store.record_steal(Steal(hat_id="wizard", user_id=thief.id, stolen_at=AT), "admin")
+        except BaseException as error:  # noqa: BLE001 - reported from the main thread
+            failures.append(error)
+
+    threads = [threading.Thread(target=write, args=(store,)) for store in writers]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert failures == []
+    assert len(setup.list_steal_log()) == 2 * STEALS_PER_WRITER
+    for store in [setup, *writers]:
+        store.engine.dispose()
+
+
+def test_rejects_an_unknown_hat_id_at_the_database(tmp_path: Path) -> None:
+    store = open_sqlite_store(tmp_path / "hat-tricks.db")
+    thief = store.find_or_create_person("Ada")
+    with pytest.raises(IntegrityError), store.engine.begin() as connection:
+        connection.execute(
+            insert(hat_steals).values(
+                id=str(uuid.uuid4()),
+                hat_id="beanie",
+                person_id=thief.id,
+                stolen_at=AT,
+                recorded_by="admin",
+                photo_id=None,
+                created_at=utc_now(),
+            )
+        )
+    store.engine.dispose()
+
+
+def test_deleting_a_person_deletes_their_steals(tmp_path: Path) -> None:
+    store = open_sqlite_store(tmp_path / "hat-tricks.db")
+    thief = store.find_or_create_person("Ada")
+    store.record_steal(Steal(hat_id="wizard", user_id=thief.id, stolen_at=AT), "admin")
+    assert len(store.list_steal_log()) == 1
+    with store.engine.begin() as connection:
+        connection.execute(delete(person).where(person.c.id == thief.id))
+    assert store.list_steal_log() == []
+    store.engine.dispose()
