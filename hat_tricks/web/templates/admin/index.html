@@ -1,6 +1,88 @@
 {% extends "admin/base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block admin_content %}
+  <section class="admin-section">
+    <h2 class="admin-section-title">Record a steal</h2>
+    <form class="card record-form" method="post" action="/admin/steals">
+      <fieldset class="hat-field">
+        <legend class="field-label">Hat</legend>
+        <div class="hat-grid">
+          {% for choice in choices %}
+            {{ ui.hat_radio(choice.hat, checked=(entered.hat == choice.hat.id), on_shift=choice.on_shift) }}
+          {% endfor %}
+        </div>
+      </fieldset>
+
+      <div class="form-row">
+        <label class="field-label" for="thief">Thief</label>
+        <input
+          class="field"
+          id="thief"
+          name="thief"
+          type="text"
+          value="{{ entered.thief }}"
+          list="known-people"
+          maxlength="{{ name_max }}"
+          autocomplete="off"
+          required
+        />
+        <datalist id="known-people">
+          {% for person in people %}<option value="{{ person.name }}"></option>{% endfor %}
+        </datalist>
+      </div>
+
+      <div class="form-row">
+        <label class="field-label" for="stolen_at">When (Pacific), leave blank for now</label>
+        <input
+          class="field"
+          id="stolen_at"
+          name="stolen_at"
+          type="datetime-local"
+          value="{{ entered.stolen_at }}"
+        />
+      </div>
+
+      <button class="button" type="submit">Record steal</button>
+      {% if record_error %}
+        <p class="error" role="alert">{{ record_error }}</p>
+      {% endif %}
+    </form>
+  </section>
+
+  <section class="admin-section">
+    <h2 class="admin-section-title">Steals ({{ steal_count }})</h2>
+    {% if log %}
+      <ul class="log card">
+        {% for entry in log %}
+          <li class="log-row">
+            <img src="{{ entry.hat.art }}" alt="" class="log-art" />
+            <div class="log-text">
+              <p class="log-thief">{{ entry.thief }}</p>
+              <p class="log-meta">
+                {{ entry.hat.name }} · {{ entry.at_label }}{% if entry.recorded_by %} · by {{ entry.recorded_by }}{% endif %}
+                {%- if entry.off_shift %} <span class="badge">Off shift</span>{% endif %}
+              </p>
+            </div>
+            {% if entry.photo_url %}
+              <a class="log-photo-link" href="{{ entry.photo_url }}">
+                <img src="{{ entry.photo_url }}" alt="The steal" class="log-photo" loading="lazy" />
+              </a>
+            {% endif %}
+            <details class="log-delete">
+              <summary class="button-small">Delete</summary>
+              <form method="post" action="/admin/steals/{{ entry.id }}/delete">
+                <button class="button-small" type="submit">Yes, delete</button>
+              </form>
+            </details>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted small">No steals recorded yet.</p>
+    {% endif %}
+  </section>
+
   <form class="sign-out" method="post" action="/admin/sign-out">
     <button class="link-button" type="submit">Sign out</button>
   </form>
