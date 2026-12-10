@@ -1,0 +1,340 @@
+"""Ported from port:src/lib/score.test.ts, plus cases for zero-hat shifts."""
+
+import json
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+
+from hat_tricks.hats import HAT_IDS, HatId
+from hat_tricks.schedule import Schedule, parse_schedule
+from hat_tricks.score import Steal, Tally, last_steals, rank_tallies, score_hats
+from tests.logic.decoy_fixture import DECOY_JSON
+
+
+def at(hhmmss: str) -> datetime:
+    return datetime.fromisoformat(f"2020-01-01T{hhmmss}-08:00")
+
+
+def pacific(iso: str) -> datetime:
+    return datetime.fromisoformat(f"{iso}-08:00")
+
+
+SCHEDULE: Schedule = parse_schedule(
+    json.dumps(
+        [
+            {
+                "start": "2020-01-01T10:00:00-08:00",
+                "end": "2020-01-01T11:00:00-08:00",
+                "hats": ["wizard"],
+            },
+            {
+                "start": "2020-01-01T11:00:00-08:00",
+                "end": "2020-01-01T12:00:00-08:00",
+                "hats": ["crown"],
+            },
+            {
+                "start": "2020-01-01T12:00:00-08:00",
+                "end": "2020-01-01T13:00:00-08:00",
+                "hats": ["fuzzy"],
+            },
+        ]
+    )
+)
+
+# 10-11 wizard, two zero-hat shifts, 13-14 crown, then a trailing zero-hat shift.
+ZERO_HAT_SCHEDULE: Schedule = parse_schedule(
+    json.dumps(
+        [
+            {
+                "start": "2020-01-01T10:00:00-08:00",
+                "end": "2020-01-01T11:00:00-08:00",
+                "hats": ["wizard"],
+            },
+            {
+                "start": "2020-01-01T11:00:00-08:00",
+                "end": "2020-01-01T12:00:00-08:00",
+                "hats": [],
+            },
+            {
+                "start": "2020-01-01T12:00:00-08:00",
+                "end": "2020-01-01T13:00:00-08:00",
+                "hats": [],
+            },
+            {
+                "start": "2020-01-01T13:00:00-08:00",
+                "end": "2020-01-01T14:00:00-08:00",
+                "hats": ["crown"],
+            },
+            {
+                "start": "2020-01-01T14:00:00-08:00",
+                "end": "2020-01-01T15:00:00-08:00",
+                "hats": [],
+            },
+        ]
+    )
+)
+
+NO_GRACE = timedelta(0)
+
+
+def steal(hat_id: HatId, user_id: str, stolen_at: datetime) -> Steal:
+    return Steal(hat_id=hat_id, user_id=user_id, stolen_at=stolen_at)
+
+
+def points(tallies: Sequence[Tally], user_id: str) -> int:
+    return next((t.points for t in tallies if t.user_id == user_id), 0)
+
+
+def steal_count(tallies: Sequence[Tally], user_id: str) -> int:
+    return next((t.steals for t in tallies if t.user_id == user_id), 0)
+
+
+class TestScoreHats:
+    def test_returns_empty_tallies_when_there_are_no_steals(self) -> None:
+        scores = score_hats(SCHEDULE, [], at("12:30:00"), grace=NO_GRACE)
+        assert scores.overall == []
+        assert set(scores.by_hat) == set(HAT_IDS)
+        for rows in scores.by_hat.values():
+            assert rows == []
+
+    def test_gives_theft_points_for_a_steal_with_no_changes_after_it(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [steal("wizard", "a", at("10:30:00"))],
+            at("10:45:00"),
+            grace=NO_GRACE,
+        )
+        assert scores.overall == [Tally(user_id="a", steals=1, points=5)]
+
+    def test_gives_1_3_5_for_three_changes_held_through(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [steal("wizard", "a", at("09:30:00"))],
+            at("12:30:00"),
+            grace=NO_GRACE,
+        )
+        assert points(scores.overall, "a") == 14
+
+    def test_restarts_the_streak_when_the_hat_changes_hands_and_comes_back(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [
+                steal("wizard", "a", at("09:30:00")),
+                steal("wizard", "b", at("10:30:00")),
+                steal("wizard", "a", at("11:30:00")),
+            ],
+            at("12:30:00"),
+            grace=NO_GRACE,
+        )
+        assert points(scores.overall, "a") == 12
+        assert steal_count(scores.overall, "a") == 2
+        assert points(scores.overall, "b") == 6
+
+    def test_gives_a_change_at_the_instant_of_a_steal_to_the_new_thief(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [
+                steal("wizard", "a", at("09:30:00")),
+                steal("wizard", "b", at("11:00:00")),
+            ],
+            at("11:30:00"),
+            grace=NO_GRACE,
+        )
+        assert points(scores.overall, "a") == 6
+        assert points(scores.overall, "b") == 6
+
+    def test_counts_a_change_at_exactly_now_for_the_current_holder(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [steal("wizard", "a", at("10:30:00"))],
+            at("11:00:00"),
+            grace=NO_GRACE,
+        )
+        assert points(scores.overall, "a") == 6
+
+    def test_never_counts_one_change_for_two_holders(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [
+                steal("wizard", "a", at("10:30:00")),
+                steal("wizard", "b", at("11:00:00")),
+            ],
+            at("11:00:00"),
+            grace=NO_GRACE,
+        )
+        assert points(scores.overall, "a") == 5
+        assert points(scores.overall, "b") == 6
+
+    def test_keeps_two_hats_separate_per_hat_and_summed_overall(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [
+                steal("wizard", "a", at("09:30:00")),
+                steal("crown", "a", at("09:30:00")),
+            ],
+            at("11:30:00"),
+            grace=NO_GRACE,
+        )
+        assert scores.by_hat["wizard"] == [Tally(user_id="a", steals=1, points=9)]
+        assert scores.by_hat["crown"] == [Tally(user_id="a", steals=1, points=9)]
+        assert scores.overall == [Tally(user_id="a", steals=2, points=18)]
+
+    def test_ignores_steals_after_now(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [steal("wizard", "a", at("12:30:00"))],
+            at("11:30:00"),
+            grace=NO_GRACE,
+        )
+        assert scores.overall == []
+
+    def test_scores_a_steal_inside_the_grace_window_from_the_shift_change(self) -> None:
+        steals = [
+            steal("wizard", "a", at("09:30:00")),
+            steal("wizard", "b", at("11:00:30")),
+        ]
+        graced = score_hats(SCHEDULE, steals, at("11:30:00"))
+        assert points(graced.overall, "a") == 6
+        assert points(graced.overall, "b") == 6
+
+        late = score_hats(
+            SCHEDULE,
+            [steals[0], steal("wizard", "b", at("11:01:30"))],
+            at("11:30:00"),
+        )
+        assert points(late.overall, "a") == 9
+        assert points(late.overall, "b") == 5
+
+        off = score_hats(SCHEDULE, steals, at("11:30:00"), grace=NO_GRACE)
+        assert points(off.overall, "a") == 9
+        assert points(off.overall, "b") == 5
+
+    def test_moves_only_the_first_steal_of_a_hat_back_to_a_change(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [
+                steal("wizard", "a", at("09:30:00")),
+                steal("wizard", "b", at("11:00:20")),
+                steal("wizard", "c", at("11:00:40")),
+            ],
+            at("11:30:00"),
+        )
+        assert points(scores.overall, "a") == 6
+        assert points(scores.overall, "b") == 6
+        assert points(scores.overall, "c") == 5
+
+    def test_scores_a_zero_hat_shift_like_a_gap_between_shifts(self) -> None:
+        # The 11:00 and 13:00 boundaries of the wizard and crown shifts count;
+        # the 12:00 boundary between the two zero-hat shifts does not.
+        scores = score_hats(
+            ZERO_HAT_SCHEDULE,
+            [steal("wizard", "a", at("10:30:00"))],
+            at("13:30:00"),
+        )
+        assert points(scores.overall, "a") == 9
+
+    def test_adds_nothing_for_trailing_zero_hat_shifts(self) -> None:
+        scores = score_hats(
+            ZERO_HAT_SCHEDULE,
+            [steal("crown", "b", at("13:30:00"))],
+            at("15:30:00"),
+        )
+        assert points(scores.overall, "b") == 6
+
+    def test_scores_a_steal_made_during_a_zero_hat_shift(self) -> None:
+        # Scoring does not check whether the hat was on shift; the admin
+        # reverses an off-shift steal by deleting it.
+        scores = score_hats(
+            ZERO_HAT_SCHEDULE,
+            [steal("wizard", "a", at("11:30:00"))],
+            at("11:45:00"),
+        )
+        assert points(scores.overall, "a") == 5
+
+
+class TestRankTallies:
+    names = {"a": "Ada", "b": "Bo", "c": "Cy"}
+
+    def test_orders_by_points_then_steals_then_name(self) -> None:
+        rows = rank_tallies(
+            [
+                Tally(user_id="a", steals=1, points=5),
+                Tally(user_id="b", steals=2, points=10),
+                Tally(user_id="c", steals=3, points=5),
+            ],
+            self.names,
+        )
+        assert [row.user_id for row in rows] == ["b", "c", "a"]
+        assert [row.rank for row in rows] == [1, 2, 3]
+
+    def test_shares_a_rank_on_equal_points_and_steals_then_skips_to_the_position(self) -> None:
+        rows = rank_tallies(
+            [
+                Tally(user_id="a", steals=1, points=5),
+                Tally(user_id="b", steals=1, points=5),
+                Tally(user_id="c", steals=1, points=1),
+            ],
+            self.names,
+        )
+        assert [row.rank for row in rows] == [1, 1, 3]
+        assert [row.name for row in rows] == ["Ada", "Bo", "Cy"]
+
+    def test_falls_back_to_unknown_for_a_missing_name(self) -> None:
+        rows = rank_tallies([Tally(user_id="zz", steals=1, points=5)], {})
+        assert rows[0].name == "Unknown"
+
+
+class TestLastSteals:
+    def test_takes_the_latest_steal_per_hat_ignoring_the_future(self) -> None:
+        result = last_steals(
+            [
+                steal("wizard", "a", at("10:00:00")),
+                steal("wizard", "b", at("10:30:00")),
+                steal("crown", "c", at("12:30:00")),
+            ],
+            at("11:30:00"),
+        )
+        assert result["wizard"].user_id == "b"
+        assert "crown" not in result
+        assert "fuzzy" not in result
+
+    def test_breaks_ties_by_input_order_and_keeps_the_recorded_time(self) -> None:
+        result = last_steals(
+            [
+                steal("wizard", "a", at("11:00:30")),
+                steal("wizard", "b", at("11:00:30")),
+            ],
+            at("11:30:00"),
+        )
+        assert result["wizard"].user_id == "b"
+        assert result["wizard"].stolen_at == at("11:00:30")
+
+
+class TestTheDecoyWeekend:
+    schedule: Schedule = parse_schedule(DECOY_JSON)
+
+    def test_scores_a_friday_steal_through_four_changes(self) -> None:
+        scores = score_hats(
+            self.schedule,
+            [steal("wizard", "a", pacific("2020-01-03T15:00:00"))],
+            pacific("2020-01-04T11:00:00"),
+        )
+        assert points(scores.overall, "a") == 21
+
+    def test_scores_a_sunday_steal_through_the_20_minute_shifts(self) -> None:
+        scores = score_hats(
+            self.schedule,
+            [steal("crown", "b", pacific("2020-01-05T09:05:00"))],
+            pacific("2020-01-05T10:00:00"),
+        )
+        assert points(scores.overall, "b") == 14
+
+    def test_sums_both_thieves_in_the_overall_table(self) -> None:
+        scores = score_hats(
+            self.schedule,
+            [
+                steal("wizard", "a", pacific("2020-01-03T15:00:00")),
+                steal("crown", "b", pacific("2020-01-05T09:05:00")),
+            ],
+            pacific("2020-01-05T10:00:00"),
+        )
+        assert sorted(tally.user_id for tally in scores.overall) == ["a", "b"]

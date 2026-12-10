@@ -5,10 +5,10 @@ Track A owns the types and constants here. The function bodies are Track B's.
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
-from hat_tricks.hats import HatId
-from hat_tricks.schedule import Schedule
+from hat_tricks.hats import HAT_IDS, HatId
+from hat_tricks.schedule import Schedule, shift_changes_between
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,58 @@ THEFT_POINTS = 5
 DEFAULT_GRACE = timedelta(seconds=60)
 
 
+_EARLIEST = datetime(1, 1, 1, tzinfo=UTC)
+
+
+class _TallyBook:
+    """Running steals and points per person, in first-seen order."""
+
+    def __init__(self) -> None:
+        self._rows: dict[str, tuple[int, int]] = {}
+
+    def add(self, user_id: str, steals: int, points: int) -> None:
+        held = self._rows.get(user_id, (0, 0))
+        self._rows[user_id] = (held[0] + steals, held[1] + points)
+
+    def list(self) -> list[Tally]:
+        return [
+            Tally(user_id=user_id, steals=steals, points=points)
+            for user_id, (steals, points) in self._rows.items()
+        ]
+
+
+def _holding_points(changes: int) -> int:
+    """Points for holding a hat through this many changes: 1 + 3 + 5 + ..."""
+    return changes * changes
+
+
+def _sorted_steals_up_to(steals: Sequence[Steal], hat_id: HatId, now: datetime) -> list[Steal]:
+    matching = [s for s in steals if s.hat_id == hat_id and s.stolen_at <= now]
+    return sorted(matching, key=lambda s: s.stolen_at)
+
+
+def _effective_starts(
+    hat_steals: Sequence[Steal], changes: Sequence[datetime], grace: timedelta
+) -> list[datetime]:
+    """The instant each steal is scored from.
+
+    A steal within the grace window after a shift change is scored from the
+    change, but only the first steal of that hat after it, so the effective
+    starts stay in order.
+    """
+    starts: list[datetime] = []
+    for index, steal in enumerate(hat_steals):
+        stolen_at = steal.stolen_at
+        earlier = [c for c in changes if c <= stolen_at]
+        if not earlier or stolen_at - earlier[-1] > grace:
+            starts.append(stolen_at)
+            continue
+        change = earlier[-1]
+        previous = hat_steals[index - 1].stolen_at if index > 0 else None
+        starts.append(stolen_at if previous is not None and previous > change else change)
+    return starts
+
+
 def score_hats(
     schedule: Schedule,
     steals: Sequence[Steal],
@@ -51,12 +103,73 @@ def score_hats(
     *,
     grace: timedelta = DEFAULT_GRACE,
 ) -> HatScores:
-    raise NotImplementedError
+    """Theft points plus one point per shift change the thief held through."""
+    changes = shift_changes_between(
+        schedule, _EARLIEST, now, from_bound="closed", to_bound="closed"
+    )
+
+    overall = _TallyBook()
+    by_hat: dict[HatId, list[Tally]] = {}
+
+    for hat_id in HAT_IDS:
+        hat_steals = _sorted_steals_up_to(steals, hat_id, now)
+        starts = _effective_starts(hat_steals, changes, grace)
+        book = _TallyBook()
+
+        for index, steal in enumerate(hat_steals):
+            is_last = index == len(hat_steals) - 1
+            held = len(
+                shift_changes_between(
+                    schedule,
+                    starts[index],
+                    now if is_last else starts[index + 1],
+                    from_bound="closed",
+                    to_bound="closed" if is_last else "open",
+                )
+            )
+            points = THEFT_POINTS + _holding_points(held)
+            book.add(steal.user_id, 1, points)
+            overall.add(steal.user_id, 1, points)
+
+        by_hat[hat_id] = book.list()
+
+    return HatScores(overall=overall.list(), by_hat=by_hat)
 
 
 def rank_tallies(tallies: Sequence[Tally], names: Mapping[str, str]) -> list[LeaderRow]:
-    raise NotImplementedError
+    """A leaderboard: best first, with a shared rank for a tie."""
+    rows = sorted(
+        ((tally, names.get(tally.user_id, "Unknown")) for tally in tallies),
+        key=lambda pair: (-pair[0].points, -pair[0].steals, pair[1].casefold(), pair[1]),
+    )
+
+    ranked: list[LeaderRow] = []
+    for index, (tally, name) in enumerate(rows):
+        previous = ranked[index - 1] if index > 0 else None
+        tied = (
+            previous is not None
+            and previous.points == tally.points
+            and previous.steals == tally.steals
+        )
+        ranked.append(
+            LeaderRow(
+                rank=previous.rank if tied and previous is not None else index + 1,
+                user_id=tally.user_id,
+                name=name,
+                steals=tally.steals,
+                points=tally.points,
+            )
+        )
+    return ranked
 
 
 def last_steals(steals: Sequence[Steal], now: datetime) -> dict[HatId, Steal]:
-    raise NotImplementedError
+    """The most recent steal of each hat, ignoring the future."""
+    latest: dict[HatId, Steal] = {}
+    for steal in steals:
+        if steal.stolen_at > now:
+            continue
+        held = latest.get(steal.hat_id)
+        if held is None or steal.stolen_at >= held.stolen_at:
+            latest[steal.hat_id] = steal
+    return latest
