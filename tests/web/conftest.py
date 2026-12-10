@@ -190,9 +190,9 @@ def jpeg_bytes():
         if gps:
             gps_ifd = exif.get_ifd(0x8825)
             gps_ifd[1] = "N"
-            gps_ifd[2] = ((37, 1), (46, 1), (30, 1))
+            gps_ifd[2] = (37.0, 46.0, 30.0)
             gps_ifd[3] = "W"
-            gps_ifd[4] = ((122, 1), (24, 1), (0, 1))
+            gps_ifd[4] = (122.0, 24.0, 0.0)
         out = io.BytesIO()
         kwargs: dict[str, object] = {}
         if fmt == "JPEG":
