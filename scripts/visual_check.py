@@ -108,8 +108,13 @@ def steals_query(state: State) -> dict[str, str]:
     return {**state.query, "steals": STEALS, "names": NAMES}
 
 
+# The Next.js dev server floats its own overlay button over the page.
+HIDE_DEV_OVERLAY = "nextjs-portal { display: none !important; }"
+
+
 def shoot(page: Page, url: str, path: Path, mask: str | None) -> int:
     page.goto(url, wait_until="networkidle")
+    page.add_style_tag(content=HIDE_DEV_OVERLAY)
     page.wait_for_timeout(400)
     masks = [page.locator(mask)] if mask else []
     page.screenshot(path=str(path), full_page=True, mask=masks)
@@ -178,13 +183,13 @@ def main() -> int:
                         sign_in_new(page, base)
 
                 both = ("ref", "new")
-                # The report form and the admin sign-in page are new, so the
-                # reference app has nothing to compare them against.
+                # The report form is new, so the reference app has nothing
+                # to compare it against.
                 jobs: list[tuple[str, str, dict[str, str] | None, tuple[str, ...]]] = [
                     *((f"index-{state.name}", "/", steals_query(state), both) for state in STATES),
                     ("admin", "/admin", None, both),
+                    ("admin-sign-in", "/admin/sign-in", None, both),
                     ("report", "/report", None, ("new",)),
-                    ("admin-sign-in", "/admin/sign-in", None, ("new",)),
                 ]
 
                 for label, path, query, apps in jobs:

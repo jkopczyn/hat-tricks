@@ -90,7 +90,9 @@ body {
   color: var(--foreground);
   font-family: var(--font-grotesk);
   font-size: 1rem;
-  line-height: 1.5rem;
+  /* Unitless, as the Tailwind preflight had it: text that sets a font size and
+     no line height (the clock, the leaderboard cells) scales its leading. */
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -509,12 +511,16 @@ section {
   font-family: var(--font-bebas);
   font-weight: 400;
   font-size: clamp(32px, 6vw, 52px);
-  line-height: 1.1;
   color: var(--navy);
 }
 
 .clock-line {
   margin-top: 0.5rem;
+}
+
+/* The second line ("The shift after that ends at ...") sits closer. */
+.clock-line + .clock-line {
+  margin-top: 0.25rem;
 }
 
 /* ---------- Leaderboards ---------- */
