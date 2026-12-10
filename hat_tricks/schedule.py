@@ -3,11 +3,13 @@
 Track A owns the types and constants here. The function bodies are Track B's.
 """
 
+import json
+import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from hat_tricks.hats import HatId
+from hat_tricks.hats import HatId, is_hat_id
 
 
 class ScheduleParseError(ValueError):
@@ -68,28 +70,148 @@ class ScheduleDraft:
     end: str  # Pacific wall time of the last shift's end, or ""
 
 
+_TIMESTAMP = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})"
+    r"(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|([+-])(\d{2}):(\d{2}))$"
+)
+
+
+def _parse_instant(value: object, field: str, prefix: str) -> datetime:
+    """One ISO timestamp from the schedule JSON, as a UTC instant."""
+    if not isinstance(value, str):
+        raise ScheduleParseError(f"{prefix}{field} must be a string")
+    match = _TIMESTAMP.fullmatch(value)
+    if match is None:
+        raise ScheduleParseError(
+            f"{prefix}{field} must be an ISO timestamp with an offset: {value}"
+        )
+    year, month, day, hour, minute, second, fraction, zone, sign, off_h, off_m = match.groups()
+    milliseconds = int(fraction.ljust(3, "0")) if fraction else 0
+    try:
+        wall = datetime(
+            int(year),
+            int(month),
+            int(day),
+            int(hour),
+            int(minute),
+            int(second) if second else 0,
+            milliseconds * 1000,
+            tzinfo=UTC,
+        )
+    except ValueError as error:
+        raise ScheduleParseError(
+            f"{prefix}{field} is not a valid date and time: {value}"
+        ) from error
+
+    offset = timedelta(0)
+    if zone != "Z":
+        if int(off_h) > 14 or int(off_m) > 59:
+            raise ScheduleParseError(f"{prefix}{field} has an out-of-range offset: {value}")
+        offset = timedelta(hours=int(off_h), minutes=int(off_m))
+        if sign == "-":
+            offset = -offset
+    return wall - offset
+
+
+def _parse_hats(value: object, prefix: str) -> tuple[HatId, ...]:
+    """The hat ids of one shift. Zero to six, with no duplicates."""
+    if not isinstance(value, list):
+        raise ScheduleParseError(f"{prefix}hats must be an array")
+    hats: list[HatId] = []
+    for entry in value:
+        if not is_hat_id(entry):
+            named = json.dumps(entry, separators=(",", ":"), ensure_ascii=False)
+            raise ScheduleParseError(f"{prefix}unknown hat id: {named}")
+        if entry in hats:
+            raise ScheduleParseError(f"{prefix}duplicate hat id: {entry}")
+        hats.append(entry)
+    return tuple(hats)
+
+
 def parse_schedule(raw: str | None) -> Schedule:
-    raise NotImplementedError
+    """The schedule a JSON value names. None, blank and "[]" are all empty.
+
+    Anything invalid raises ScheduleParseError.
+    """
+    if raw is None or raw.strip() == "":
+        return ()
+
+    try:
+        parsed = json.loads(raw)
+    except ValueError as error:
+        raise ScheduleParseError(f"not valid JSON: {error}") from error
+    if not isinstance(parsed, list):
+        raise ScheduleParseError("must be a JSON array of shifts")
+
+    shifts: list[Shift] = []
+    for index, entry in enumerate(parsed):
+        prefix = f"shift {index + 1}: "
+        if not isinstance(entry, dict):
+            raise ScheduleParseError(f"{prefix}must be an object")
+        start = _parse_instant(entry.get("start"), "start", prefix)
+        end = _parse_instant(entry.get("end"), "end", prefix)
+        if end <= start:
+            raise ScheduleParseError(f"{prefix}end must be after start")
+        hats = _parse_hats(entry.get("hats"), prefix)
+        if shifts and shifts[-1].end != start:
+            raise ScheduleParseError(
+                f"{prefix}must start when the previous shift ends (shifts are contiguous)"
+            )
+        shifts.append(Shift(start=start, end=end, hats=hats))
+    return tuple(shifts)
 
 
 def current_shift(schedule: Schedule, now: datetime) -> Shift | None:
-    raise NotImplementedError
+    """The shift with start <= now < end, or None."""
+    for shift in schedule:
+        if shift.start <= now < shift.end:
+            return shift
+    return None
 
 
 def next_shift(schedule: Schedule, now: datetime) -> Shift | None:
-    raise NotImplementedError
+    """The first shift with start >= now, whatever its hats, or None."""
+    for shift in schedule:
+        if shift.start >= now:
+            return shift
+    return None
 
 
 def shift_state(schedule: Schedule, now: datetime) -> ShiftState:
-    raise NotImplementedError
+    """What the page says about the game right now.
+
+    A shift with no hats is nothing to steal, so it reads as off (or done when
+    no later shift has hats) rather than as an on state with no hat cards.
+    """
+    if not schedule:
+        return StandingState(hats=STANDING_HATS)
+
+    for index, shift in enumerate(schedule):
+        if shift.start <= now < shift.end and shift.hats:
+            following = schedule[index + 1] if index + 1 < len(schedule) else None
+            return OnState(
+                hats=shift.hats,
+                ends_at=shift.end,
+                next_ends_at=following.end if following else None,
+            )
+
+    for shift in schedule:
+        if shift.start >= now and shift.hats:
+            return OffState(next_starts_at=shift.start)
+    return DoneState()
 
 
 def stealable_hats(schedule: Schedule, at: datetime) -> tuple[HatId, ...]:
-    raise NotImplementedError
+    """The hats that could be stolen at this instant."""
+    if not schedule:
+        return STANDING_HATS
+    shift = current_shift(schedule, at)
+    return shift.hats if shift else ()
 
 
 def is_off_shift(schedule: Schedule, hat_id: HatId, at: datetime) -> bool:
-    raise NotImplementedError
+    """Whether stealing this hat at this instant breaks the shift rule."""
+    return hat_id not in stealable_hats(schedule, at)
 
 
 def draft_from_schedule(schedule: Schedule) -> ScheduleDraft:
@@ -112,4 +234,25 @@ def shift_changes_between(
     from_bound: Bound = "open",
     to_bound: Bound = "closed",
 ) -> list[datetime]:
-    raise NotImplementedError
+    """Distinct boundary instants of the shifts that have hats, ascending.
+
+    The default bounds are (from, to]. Zero-hat shifts contribute nothing, so a
+    zero-hat shift between two shifts with hats scores like a gap. An instant
+    where a shift with hats meets a zero-hat shift still counts, because it is
+    a boundary of the shift with hats.
+    """
+    if from_ > to:
+        return []
+
+    instants: set[datetime] = set()
+    for shift in schedule:
+        if shift.hats:
+            instants.add(shift.start)
+            instants.add(shift.end)
+
+    def within(instant: datetime) -> bool:
+        after_start = instant >= from_ if from_bound == "closed" else instant > from_
+        before_end = instant <= to if to_bound == "closed" else instant < to
+        return after_start and before_end
+
+    return sorted(instant for instant in instants if within(instant))
