@@ -3,14 +3,26 @@
 Track A owns the types and constants here. The function bodies are Track B's.
 """
 
+import dataclasses
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from hat_tricks.hats import HatId
-from hat_tricks.score import LeaderRow, Steal
-from hat_tricks.store.types import StealLogRow
+from hat_tricks.fmt import format_clock_time, format_shift_time
+from hat_tricks.hats import HAT_IDS, HatId, hat_by_id, is_hat_id
+from hat_tricks.schedule import (
+    OnState,
+    Schedule,
+    ShiftState,
+    StandingState,
+    parse_schedule,
+    shift_state,
+)
+from hat_tricks.score import LeaderRow, Steal, last_steals, rank_tallies, score_hats
+from hat_tricks.store.types import StealLogRow, public_name
+from hat_tricks.timeutil import parse_iso_instant, to_iso
 
 
 @dataclass(frozen=True)
@@ -109,7 +121,86 @@ def build_hat_tricks_view(
     now: datetime,
     on_schedule_error: Callable[[Exception], None] | None = None,
 ) -> HatTricksView:
-    raise NotImplementedError
+    """Everything the public page needs, and nothing the schedule would reveal.
+
+    Every field is built from the shift state rather than from the whole
+    schedule, so a hat that is not on shift never reaches the browser.
+    """
+    schedule: Schedule = ()
+    try:
+        schedule = parse_schedule(raw_schedule)
+    # A schedule that does not parse leaves the page on the standing tricorn.
+    except Exception as error:
+        if on_schedule_error is not None:
+            on_schedule_error(error)
+
+    state = shift_state(schedule, now)
+    scores = score_hats(schedule, steals, now)
+    latest = last_steals(steals, now)
+
+    def card(hat_id: HatId) -> HatCardView:
+        hat = hat_by_id(hat_id)
+        steal = latest.get(hat_id)
+        return HatCardView(
+            id=hat_id,
+            name=hat.name,
+            art=hat.art,
+            photo=hat.photo or hat.art,
+            last_stolen=(
+                LastStolen(
+                    name=names.get(steal.user_id, "Unknown"),
+                    at_label=format_shift_time(steal.stolen_at),
+                )
+                if steal is not None
+                else None
+            ),
+        )
+
+    if isinstance(state, OnState | StandingState):
+        visible: tuple[HatId, ...] = state.hats
+    elif state.kind == "done":
+        visible = HAT_IDS
+    else:
+        visible = ()
+
+    return HatTricksView(
+        now_iso=to_iso(now),
+        now_label=format_clock_time(now),
+        state=_build_state_view(state, card),
+        overall=tuple(rank_tallies(scores.overall, names)),
+        per_hat=tuple(
+            PerHatBoard(
+                id=hat_id,
+                name=hat_by_id(hat_id).name,
+                rows=tuple(rank_tallies(scores.by_hat[hat_id], names)),
+            )
+            for hat_id in visible
+        ),
+    )
+
+
+def _build_state_view(state: ShiftState, card: Callable[[HatId], HatCardView]) -> StateView:
+    if state.kind == "on":
+        return OnView(
+            hats=tuple(card(hat_id) for hat_id in state.hats),
+            ends_at=to_iso(state.ends_at),
+            ends_at_label=format_shift_time(state.ends_at),
+            next_line=_next_line_for(state.next_ends_at),
+        )
+    if state.kind == "standing":
+        return StandingView(hats=tuple(card(hat_id) for hat_id in state.hats))
+    if state.kind == "off":
+        return OffView(
+            next_starts_at=to_iso(state.next_starts_at),
+            next_starts_at_label=format_shift_time(state.next_starts_at),
+        )
+    return DoneView()
+
+
+def _next_line_for(next_ends_at: datetime | None) -> str | None:
+    if next_ends_at is None:
+        return None
+    return f"The shift after that ends at {format_shift_time(next_ends_at)}"
 
 
 def build_recent_steals(
@@ -119,16 +210,97 @@ def build_recent_steals(
 
     Rows with stolen_at after now are skipped. At most `limit` are returned.
     """
-    raise NotImplementedError
+    recent: list[RecentStealView] = []
+    for row in rows:
+        if len(recent) == limit:
+            break
+        if row.stolen_at > now:
+            continue
+        hat = hat_by_id(row.hat_id)
+        has_photo = row.photo_id is not None
+        recent.append(
+            RecentStealView(
+                id=row.id,
+                thief=public_name(row.thief),
+                hat_id=row.hat_id,
+                hat_name=hat.name,
+                at_label=format_shift_time(row.stolen_at),
+                image=f"/photos/{row.photo_id}.jpg" if has_photo else hat.art,
+                has_photo=has_photo,
+            )
+        )
+    return tuple(recent)
+
+
+def _first(value: str | Sequence[str] | None) -> str | None:
+    if value is None or isinstance(value, str):
+        return value
+    return value[0] if len(value) > 0 else None
+
+
+def _parse_steals_param(raw: str) -> tuple[Steal, ...]:
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return ()
+    if not isinstance(parsed, list):
+        return ()
+
+    steals: list[Steal] = []
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            continue
+        stolen_at = parse_iso_instant(entry.get("stolenAt"))
+        hat_id = entry.get("hatId")
+        user_id = entry.get("userId")
+        if not is_hat_id(hat_id) or not isinstance(user_id, str) or stolen_at is None:
+            continue
+        steals.append(Steal(hat_id=hat_id, user_id=user_id, stolen_at=stolen_at))
+    return tuple(steals)
+
+
+def _parse_names_param(raw: str | None) -> dict[str, str]:
+    if raw is None:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {key: value for key, value in parsed.items() if isinstance(value, str)}
 
 
 def preview_overrides(
     params: Mapping[str, str | Sequence[str]], app_env: str | None
 ) -> PreviewOverrides | None:
-    """A str value is used as is; a sequence gives its first element."""
-    raise NotImplementedError
+    """Preview-only overrides. A str value is used as is; a sequence gives its first.
+
+    A shifted clock counts only together with an override schedule, so the
+    event schedule is never shown at a made-up time.
+    """
+    if app_env == "production":
+        return None
+
+    raw_schedule = _first(params.get("schedule"))
+    if raw_schedule is None:
+        return None
+
+    now = parse_iso_instant(_first(params.get("now")))
+
+    steals = _first(params.get("steals"))
+    data = (
+        PreviewData(
+            steals=_parse_steals_param(steals),
+            names=_parse_names_param(_first(params.get("names"))),
+        )
+        if steals is not None
+        else None
+    )
+
+    return PreviewOverrides(raw_schedule=raw_schedule, now=now, data=data)
 
 
 def view_to_json(value: object) -> str:
-    """json.dumps(dataclasses.asdict(value), default=str); used by secrecy tests."""
-    raise NotImplementedError
+    """The view as JSON. Used by the tests that check what the browser is given."""
+    return json.dumps(dataclasses.asdict(value), default=str)  # type: ignore[call-overload]
