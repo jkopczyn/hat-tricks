@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}Hat Tricks admin{% endblock %}
+
+{% block head %}
+  <meta name="robots" content="noindex, nofollow" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}" />
+{% endblock %}
+
+{% block body %}
+  <div class="admin-page">
+    <header class="admin-header">
+      <h1 class="admin-title"><a href="/admin">Hat Tricks admin</a></h1>
+      <a class="link small" href="/">Public page</a>
+    </header>
+    {{ ui.flashes() }}
+    {% block admin_content %}{% endblock %}
+  </div>
+{% endblock %}

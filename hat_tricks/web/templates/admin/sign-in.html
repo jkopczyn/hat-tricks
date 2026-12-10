@@ -1,0 +1,28 @@
+{% extends "admin/base.html" %}
+
+{% block admin_content %}
+  <div class="card sign-in">
+    <h2 class="admin-section-title">Sign in</h2>
+    {% if token_set %}
+      <form class="sign-in-form" method="post" action="/admin/sign-in">
+        <div class="form-row">
+          <label class="field-label" for="token">Admin token</label>
+          <input
+            class="field"
+            id="token"
+            name="token"
+            type="password"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+        <button class="button" type="submit">Sign in</button>
+        {% if error %}
+          <p class="error" role="alert">{{ error }}</p>
+        {% endif %}
+      </form>
+    {% else %}
+      <p class="muted small">{{ closed }}</p>
+    {% endif %}
+  </div>
+{% endblock %}

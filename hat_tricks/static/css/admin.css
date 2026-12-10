@@ -1,0 +1,70 @@
+/* The admin tool. Loaded after site.css, which holds the tokens and the reset. */
+
+.admin-page {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 2rem 1rem;
+}
+
+@media (min-width: 40rem) {
+  .admin-page {
+    padding: 2rem;
+  }
+}
+
+.admin-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 2rem;
+}
+
+.admin-title {
+  font-family: var(--font-bebas);
+  font-size: 1.875rem;
+  line-height: 2.25rem;
+  letter-spacing: 0.025em;
+  color: var(--navy);
+}
+
+.admin-title a {
+  color: inherit;
+}
+
+.admin-section {
+  margin-bottom: 2.5rem;
+}
+
+.admin-section-title {
+  font-family: var(--font-bebas);
+  font-size: 1.5rem;
+  line-height: 2rem;
+  letter-spacing: 0.025em;
+  margin-bottom: 0.75rem;
+  color: var(--navy);
+}
+
+.sign-in {
+  max-width: 24rem;
+  margin: 0 auto;
+}
+
+.sign-in-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.link-button {
+  background: none;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--ink-70);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.link-button:hover {
+  color: var(--navy);
+}
