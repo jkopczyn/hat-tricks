@@ -1,0 +1,37 @@
+# Hat Tricks on a VPS, with SQLite and photos on local disk.
+# Install at /etc/systemd/system/hat-tricks.service. See deploy/vps.md.
+
+[Unit]
+Description=Hat Tricks
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=hat-tricks
+Group=hat-tricks
+WorkingDirectory=/opt/hat-tricks
+EnvironmentFile=/etc/hat-tricks.env
+# uv wants a home and a cache; both go in the state directory.
+Environment=HOME=/var/lib/hat-tricks
+Environment=UV_CACHE_DIR=/var/lib/hat-tricks/uv-cache
+StateDirectory=hat-tricks
+StateDirectoryMode=0750
+ExecStart=/usr/local/bin/uv run --no-dev gunicorn \
+  --bind 127.0.0.1:8000 \
+  --workers 2 \
+  --threads 4 \
+  --timeout 60 \
+  'hat_tricks.web:create_app()'
+Restart=on-failure
+RestartSec=5
+
+# The app writes only to its state directory.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/hat-tricks /opt/hat-tricks/.venv
+
+[Install]
+WantedBy=multi-user.target
