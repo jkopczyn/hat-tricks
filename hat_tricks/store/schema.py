@@ -3,7 +3,9 @@
 Table and column names match the TypeScript schema in port:src/db/schema.ts,
 with two additions the Python app needs: person.name_key for find-or-create,
 and hat_steals.photo_id for the self-report photos. The app creates these
-tables on a new, empty database and does not migrate the TypeScript app's.
+tables on a new, empty database and does not migrate the TypeScript app's. It
+does make one change to a database it created itself: see _widen_hat_steals in
+store/sql.py, which takes the old list of hat ids out of hat_steals.
 """
 
 from datetime import UTC, datetime

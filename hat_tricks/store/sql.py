@@ -16,9 +16,10 @@ from pathlib import Path
 from sqlalchemy import create_engine, delete, event, insert, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
+from hat_tricks.hats import HAT_ID_MAX
 from hat_tricks.score import Steal
 from hat_tricks.store.schema import (
     SCHEDULE_ROW_ID,
@@ -108,12 +109,62 @@ def create_postgres_engine(url: str) -> Engine:
     )
 
 
+OLD_HAT_ID_CHECK = "hat_steals_hat_id_known"
+
+
+def _widen_hat_steals(connection: Connection) -> None:
+    """Take the built-in hat ids out of the hat_steals definition.
+
+    A database an earlier version of this app created has a check constraint
+    on hat_id listing the six built-in hats, and a hat_id only 16 characters
+    wide. Either one would refuse a steal of a hat an admin added. create_all
+    leaves a table that already exists alone, so the change is made here.
+    """
+    if connection.dialect.name == "postgresql":
+        connection.execute(
+            text(f"ALTER TABLE hat_steals DROP CONSTRAINT IF EXISTS {OLD_HAT_ID_CHECK}")
+        )
+        width = connection.execute(
+            text(
+                "SELECT character_maximum_length FROM information_schema.columns "
+                "WHERE table_name = 'hat_steals' AND column_name = 'hat_id'"
+            )
+        ).scalar()
+        if width is not None and width < HAT_ID_MAX:
+            connection.execute(
+                text(f"ALTER TABLE hat_steals ALTER COLUMN hat_id TYPE VARCHAR({HAT_ID_MAX})")
+            )
+        return
+
+    # SQLite cannot drop a check constraint, so the table is rebuilt. Its
+    # declared widths are not enforced, so only the constraint matters.
+    definition = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'hat_steals'")
+    ).scalar()
+    if definition is None or OLD_HAT_ID_CHECK not in definition:
+        return
+    columns = ", ".join(column.name for column in hat_steals.columns)
+    # The rename would carry the index over to the old table under the name
+    # the new one needs.
+    connection.execute(text("DROP INDEX IF EXISTS hat_steals_hat_stolen_at_idx"))
+    connection.execute(text("ALTER TABLE hat_steals RENAME TO hat_steals_old"))
+    hat_steals.create(connection)
+    connection.execute(
+        text(f"INSERT INTO hat_steals ({columns}) SELECT {columns} FROM hat_steals_old")
+    )
+    connection.execute(text("DROP TABLE hat_steals_old"))
+
+
 def create_schema(engine: Engine) -> None:
-    """Create the tables if they are missing."""
+    """Create the tables if they are missing, and upgrade hat_steals if it is
+    one an earlier version of the app created."""
     with writing(engine).begin() as connection:
         if connection.dialect.name == "postgresql":
             connection.execute(text(f"SELECT pg_advisory_xact_lock({CREATE_SCHEMA_LOCK})"))
+        has_steals = engine.dialect.has_table(connection, "hat_steals")
         metadata.create_all(connection)
+        if has_steals:
+            _widen_hat_steals(connection)
 
 
 class SqlHatStore:
