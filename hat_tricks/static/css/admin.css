@@ -310,3 +310,31 @@
   height: 1px;
   overflow: hidden;
 }
+
+/* ---------- Merging two players ---------- */
+
+.merge-intro {
+  margin-bottom: 0.75rem;
+}
+
+.merge-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding: 1rem;
+}
+
+@media (min-width: 40rem) {
+  .merge-form {
+    padding: 1.25rem;
+  }
+}
+
+.merge-confirm {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: var(--ink-80);
+}

@@ -232,6 +232,26 @@ class SqlHatStore:
             ).one()
         return Person(id=row.id, name=row.name)
 
+    def merge_people(self, from_id: str, into_id: str) -> None:
+        if from_id == into_id:
+            raise ValueError("a person cannot be merged into itself")
+        with self._write_engine.begin() as connection:
+            found = {
+                row.id
+                for row in connection.execute(
+                    select(person.c.id).where(person.c.id.in_([from_id, into_id]))
+                )
+            }
+            for person_id in (from_id, into_id):
+                if person_id not in found:
+                    raise ValueError(f"no person with id {person_id!r}")
+            connection.execute(
+                update(hat_steals)
+                .where(hat_steals.c.person_id == from_id)
+                .values(person_id=into_id)
+            )
+            connection.execute(delete(person).where(person.c.id == from_id))
+
     def record_steal(self, steal: Steal, recorded_by: str, photo_id: str | None = None) -> str:
         if steal.stolen_at.tzinfo is None:
             raise ValueError("stolen_at must be timezone-aware")

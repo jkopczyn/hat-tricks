@@ -177,6 +177,55 @@
     {% endif %}
   </section>
 
+  <section class="admin-section">
+    <h2 class="admin-section-title">Merge players</h2>
+    <p class="muted small merge-intro">
+      For a misspelled self-report. Every steal of the first name moves to the second, and the
+      first name is removed. The second name is left as it is spelled now.
+    </p>
+    <form class="card merge-form" method="post" action="/admin/players/merge">
+      <div class="form-row">
+        <label class="field-label" for="from_name">Merge this name away</label>
+        <input
+          class="field"
+          id="from_name"
+          name="from_name"
+          type="text"
+          value="{{ merge_entered.from_name }}"
+          list="known-people"
+          maxlength="{{ name_max }}"
+          autocomplete="off"
+          required
+        />
+      </div>
+
+      <div class="form-row">
+        <label class="field-label" for="into_name">Keep this name</label>
+        <input
+          class="field"
+          id="into_name"
+          name="into_name"
+          type="text"
+          value="{{ merge_entered.into_name }}"
+          list="known-people"
+          maxlength="{{ name_max }}"
+          autocomplete="off"
+          required
+        />
+      </div>
+
+      <label class="merge-confirm">
+        <input type="checkbox" id="confirm" name="confirm" />
+        Yes, merge these two players
+      </label>
+
+      <button class="button" type="submit">Merge players</button>
+      {% if merge_error %}
+        <p class="error" role="alert">{{ merge_error }}</p>
+      {% endif %}
+    </form>
+  </section>
+
   <form class="sign-out" method="post" action="/admin/sign-out">
     <button class="link-button" type="submit">Sign out</button>
   </form>

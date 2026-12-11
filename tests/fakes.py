@@ -7,7 +7,7 @@ SQL store, so the fake and the database are held to the same contract.
 import threading
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -17,6 +17,7 @@ from hat_tricks.photos.types import PhotoStore, is_photo_id, new_photo_id
 from hat_tricks.score import Steal
 from hat_tricks.store.types import (
     NAME_MAX,
+    ConcurrentWrite,
     HatStore,
     LoadedSteals,
     Person,
@@ -56,6 +57,7 @@ class MemoryHatStore(HatStore):
         self.fail_load_schedule = False
         self.fail_find_or_create = False
         self.fail_record_steal = False
+        self.fail_merge_people = False
 
     def _sorted_records(self) -> list[_Record]:
         return sorted(self._records, key=lambda r: (r.row.stolen_at, r.created_at, r.row.id))
@@ -98,6 +100,22 @@ class MemoryHatStore(HatStore):
             person = Person(id=str(uuid.uuid4()), name=normalized)
             self._people.append(person)
             return person
+
+    def merge_people(self, from_id: str, into_id: str) -> None:
+        if self.fail_merge_people:
+            raise ConcurrentWrite("another write won every attempt")
+        if from_id == into_id:
+            raise ValueError("a person cannot be merged into itself")
+        with self._lock:
+            by_id = {person.id: person for person in self._people}
+            for person_id in (from_id, into_id):
+                if person_id not in by_id:
+                    raise ValueError(f"no person with id {person_id!r}")
+            keep = by_id[into_id]
+            for record in self._records:
+                if record.row.person_id == from_id:
+                    record.row = replace(record.row, person_id=into_id, thief=keep.name)
+            self._people = [person for person in self._people if person.id != from_id]
 
     def record_steal(self, steal: Steal, recorded_by: str, photo_id: str | None = None) -> str:
         if self.fail_record_steal:

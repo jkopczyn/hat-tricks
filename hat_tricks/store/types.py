@@ -18,6 +18,14 @@ NAME_MAX = 60  # longest accepted thief or reporter name, after normalize_name
 _WHITESPACE = re.compile(r"\s+")
 
 
+class ConcurrentWrite(Exception):
+    """Another write kept this one from completing, and nothing was changed.
+
+    Raised by stores that write by read-modify-upload once the retries are
+    used up. The caller can offer the same operation again.
+    """
+
+
 @dataclass(frozen=True)
 class Person:
     id: str  # str(uuid4())
@@ -80,6 +88,23 @@ class HatStore(Protocol):
 
         Raises ValueError when the normalized name is empty or longer than
         NAME_MAX. Two concurrent calls with the same key return the same person.
+        """
+        ...
+
+    def merge_people(self, from_id: str, into_id: str) -> None:
+        """Move every steal of from_id to into_id and delete the from_id row.
+
+        into_id keeps its display name. Raises ValueError when the two ids are
+        the same or when either person does not exist, and in both cases
+        changes nothing. The whole move is one atomic write, so a reader never
+        sees the steals reassigned without the row removed, or the other way
+        round.
+
+        The merged-away name key is freed, so a later report of that spelling
+        creates a new person.
+
+        Raises ConcurrentWrite, having changed nothing, when other writes keep
+        the merge from completing.
         """
         ...
 
