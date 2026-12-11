@@ -79,6 +79,11 @@ GENERATE_BAD_TIME = "The first shift's start and the last shift's end each need 
 GENERATE_NOT_A_NUMBER = (
     "The shift length, the hats per shift and the null shifts each need a whole number."
 )
+GENERATE_DST_WINDOW = (
+    "That window crosses the end of daylight saving, when the clock repeats an hour. "
+    "The editor's rows cannot tell the two hours apart, so generate the shifts before "
+    "the change and after it separately."
+)
 
 # A little slack for a phone whose clock runs ahead of the server's.
 FUTURE_SLACK = timedelta(seconds=60)
@@ -523,6 +528,20 @@ def _sentence(message: str) -> str:
     return message[:1].upper() + message[1:] + "."
 
 
+def _survives_the_editor(draft: ScheduleDraft, schedule: Schedule) -> bool:
+    """Whether the editor's rows still mean the schedule that was generated.
+
+    The rows hold Pacific wall-clock times, which cannot name an instant in
+    the hour that repeats when daylight saving ends. A generated pattern
+    across that hour would either be rejected on save or saved as a different
+    set of shifts, so the round trip is checked before the rows are shown.
+    """
+    try:
+        return parse_schedule(draft_to_json(draft)) == schedule
+    except ScheduleParseError:
+        return False
+
+
 @bp.post("/admin/schedule/generate")
 @require_admin
 def generate_schedule() -> Response:
@@ -573,6 +592,8 @@ def generate_schedule() -> Response:
         return refused(_sentence(str(error)))
 
     draft = draft_from_schedule(schedule)
+    if not _survives_the_editor(draft, schedule):
+        return refused(GENERATE_DST_WINDOW)
     editor = Editor(
         rows=tuple(
             EditorRow(start=row.start, hats=tuple(row.hats), no_hats=not row.hats)

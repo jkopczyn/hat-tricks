@@ -217,3 +217,29 @@ class TestGating:
         response = client.post(GENERATE, data=generate_form())
         assert response.status_code == 400
         assert store.load_schedule().raw in (None, "")
+
+
+class TestDaylightSaving:
+    # The editor's rows are Pacific wall-clock times, so the hour that repeats
+    # when daylight saving ends cannot be written down there. A window across
+    # that hour is refused instead of filling the rows with a pattern that the
+    # editor would reject on save.
+    FALL_BACK = {"start": "2026-11-01T00:00", "end": "2026-11-01T06:00"}
+
+    def test_refuses_a_window_that_crosses_the_end_of_daylight_saving(self, admin_client, store):
+        response = admin_client.post(GENERATE, data=generate_form(**self.FALL_BACK))
+        assert response.status_code == 400
+        assert "daylight saving" in text(response)
+        assert store.load_schedule().raw in (None, "")
+
+    def test_fills_the_rows_for_a_window_that_stops_before_the_change(self, admin_client):
+        response = admin_client.post(
+            GENERATE, data=generate_form(start="2026-11-01T00:00", end="2026-11-01T01:00")
+        )
+        assert response.status_code == 200
+        assert len(editor_rows(text(response))) == 1
+
+    def test_refuses_an_absurd_shift_length_instead_of_failing(self, admin_client, store):
+        response = admin_client.post(GENERATE, data=generate_form(minutes="9" * 20))
+        assert response.status_code == 400
+        assert "shorter than one shift" in text(response)
