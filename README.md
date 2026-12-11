@@ -1,9 +1,8 @@
 # Hat Tricks
 
-A hat-stealing minigame for an event. Six physical hats go on shift in turn;
-whoever takes one off someone's head reports it with a photo and scores points
-for every shift change they hold it through. The public page at `/` shows the
-hats on shift, the leaderboards and the recent steals, `/report` takes a
+A hat-stealing minigame for events, mostly at Lighthaven. A selection of hats go on and off shift for stealability.
+Thieves during the right shift can take a selfie of their prize, then score points for the theft, and more for every shift change they hold it through.
+The public page at `/` (https://hat-tricks.cupchinski.com/) shows the hats on shift, the leaderboards and the recent steals, `/report` takes a
 self-report, and `/admin` is the organiser's tool.
 
 ## Running it
