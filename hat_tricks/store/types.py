@@ -18,6 +18,14 @@ NAME_MAX = 60  # longest accepted thief or reporter name, after normalize_name
 _WHITESPACE = re.compile(r"\s+")
 
 
+class ConcurrentWrite(Exception):
+    """Another write kept this one from completing, and nothing was changed.
+
+    Raised by stores that write by read-modify-upload once the retries are
+    used up. The caller can offer the same operation again.
+    """
+
+
 @dataclass(frozen=True)
 class Person:
     id: str  # str(uuid4())
@@ -94,6 +102,9 @@ class HatStore(Protocol):
 
         The merged-away name key is freed, so a later report of that spelling
         creates a new person.
+
+        Raises ConcurrentWrite, having changed nothing, when other writes keep
+        the merge from completing.
         """
         ...
 

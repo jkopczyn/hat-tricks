@@ -36,7 +36,13 @@ from hat_tricks.schedule import (
     parse_schedule,
 )
 from hat_tricks.score import Steal
-from hat_tricks.store.types import NAME_MAX, StealLogRow, name_key, normalize_name
+from hat_tricks.store.types import (
+    NAME_MAX,
+    ConcurrentWrite,
+    StealLogRow,
+    name_key,
+    normalize_name,
+)
 from hat_tricks.timeutil import from_pacific_wall
 from hat_tricks.web.auth import ADMIN_NAME, EXPIRED, is_admin, sign_in, sign_out, token_matches
 from hat_tricks.web.support import current_schedule, ext, on_shift_now, raw_schedule
@@ -428,10 +434,11 @@ def merge_players() -> Response:
         return refuse(MERGE_SAME_PLAYER)
 
     # The names came from list_people, so the only way the store refuses now is
-    # a change between that read and this write, which the admin can retry.
+    # a change between that read and this write, which the admin can retry. A
+    # merge that lost every attempt to another writer is the same situation.
     try:
         hat_tricks.store.merge_people(merged_away.id, kept.id)
-    except ValueError as error:
+    except (ValueError, ConcurrentWrite) as error:
         current_app.logger.error("merge_people: %s", error)
         return refuse(MERGE_RETRY)
 

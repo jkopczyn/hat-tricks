@@ -36,6 +36,7 @@ from hat_tricks.hats import is_hat_id
 from hat_tricks.score import Steal
 from hat_tricks.store.types import (
     NAME_MAX,
+    ConcurrentWrite,
     LoadedSteals,
     Person,
     StealLogRow,
@@ -245,7 +246,12 @@ class GcsJsonHatStore:
             data["people"] = [row for row in data["people"] if row["id"] != from_id]
             return None, True
 
-        self._write(change)
+        try:
+            self._write(change)
+        except PreconditionFailed as error:
+            # The retries are used up and no version of the object was ever
+            # written, so the admin can be told to try the merge again.
+            raise ConcurrentWrite("the merge lost every attempt to another write") from error
 
     def record_steal(self, steal: Steal, recorded_by: str, photo_id: str | None = None) -> str:
         if steal.stolen_at.tzinfo is None:

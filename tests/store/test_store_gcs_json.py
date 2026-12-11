@@ -15,6 +15,7 @@ from hat_tricks.score import Steal
 from hat_tricks.store import open_store
 from hat_tricks.store.gcs_json import DEFAULT_OBJECT, MAX_RETRIES, GcsJsonHatStore
 from hat_tricks.store.sql import SqlHatStore
+from hat_tricks.store.types import ConcurrentWrite
 from tests.fakes import FakeGcsBlob, FakeGcsClient
 
 BUCKET = "hat-data"
@@ -191,6 +192,23 @@ def test_raises_after_the_retry_limit() -> None:
     assert len(sleeps) == MAX_RETRIES
     client.before_upload = None
     assert [person.name for person in store.list_people()] == ["Ada"]
+
+
+def test_a_merge_that_loses_every_retry_raises_concurrent_write() -> None:
+    client = FakeGcsClient()
+    store = make_store(client)
+    away = store.find_or_create_person("Adaa")
+    keep = store.find_or_create_person("Ada")
+
+    def always_someone_else(blob: FakeGcsBlob) -> None:
+        client.write(BUCKET, blob.name, client.objects[(BUCKET, blob.name)].data, None)
+
+    client.before_upload = always_someone_else
+    with pytest.raises(ConcurrentWrite):
+        store.merge_people(away.id, keep.id)
+
+    client.before_upload = None
+    assert {person.id for person in store.list_people()} == {away.id, keep.id}
 
 
 def test_open_store_picks_gcs_for_a_data_bucket() -> None:

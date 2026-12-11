@@ -17,6 +17,7 @@ from hat_tricks.photos.types import PhotoStore, is_photo_id, new_photo_id
 from hat_tricks.score import Steal
 from hat_tricks.store.types import (
     NAME_MAX,
+    ConcurrentWrite,
     HatStore,
     LoadedSteals,
     Person,
@@ -56,6 +57,7 @@ class MemoryHatStore(HatStore):
         self.fail_load_schedule = False
         self.fail_find_or_create = False
         self.fail_record_steal = False
+        self.fail_merge_people = False
 
     def _sorted_records(self) -> list[_Record]:
         return sorted(self._records, key=lambda r: (r.row.stolen_at, r.created_at, r.row.id))
@@ -100,6 +102,8 @@ class MemoryHatStore(HatStore):
             return person
 
     def merge_people(self, from_id: str, into_id: str) -> None:
+        if self.fail_merge_people:
+            raise ConcurrentWrite("another write won every attempt")
         if from_id == into_id:
             raise ValueError("a person cannot be merged into itself")
         with self._lock:

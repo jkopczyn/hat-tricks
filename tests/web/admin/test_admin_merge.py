@@ -132,6 +132,17 @@ class TestMergeRefusals:
         assert "Pick the name to merge away and the name to keep." in text(response)
         assert len(store.list_people()) == 1
 
+    def test_a_store_that_cannot_finish_the_merge_is_refused(self, admin_client, store):
+        store.find_or_create_person("Adaa")
+        store.find_or_create_person("Ada")
+        store.fail_merge_people = True
+
+        response = merge(admin_client, from_name="Adaa", into_name="Ada", confirm="on")
+
+        assert response.status_code == 400
+        assert "The merge didn't happen. Reload the page and try again." in text(response)
+        assert len(store.list_people()) == 2
+
     def test_keeps_the_entered_names_after_an_error(self, admin_client, store):
         store.find_or_create_person("Ada")
 
