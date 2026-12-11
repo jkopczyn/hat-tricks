@@ -28,7 +28,7 @@ class Tally:
 @dataclass(frozen=True)
 class HatScores:
     overall: list[Tally]  # in first-seen order
-    by_hat: dict[HatId, list[Tally]]  # one key per hat in HAT_IDS
+    by_hat: dict[HatId, list[Tally]]  # one key per hat id score_hats was given
 
 
 @dataclass(frozen=True)
@@ -102,8 +102,13 @@ def score_hats(
     now: datetime,
     *,
     grace: timedelta = DEFAULT_GRACE,
+    hat_ids: Sequence[HatId] = HAT_IDS,
 ) -> HatScores:
-    """Theft points plus one point per shift change the thief held through."""
+    """Theft points plus one point per shift change the thief held through.
+
+    hat_ids names the hats to score, which is every hat in play: the six
+    built-in ones unless the caller passes a longer list.
+    """
     changes = shift_changes_between(
         schedule, _EARLIEST, now, from_bound="closed", to_bound="closed"
     )
@@ -111,7 +116,7 @@ def score_hats(
     overall = _TallyBook()
     by_hat: dict[HatId, list[Tally]] = {}
 
-    for hat_id in HAT_IDS:
+    for hat_id in hat_ids:
         hat_steals = _sorted_steals_up_to(steals, hat_id, now)
         starts = _effective_starts(hat_steals, changes, grace)
         book = _TallyBook()

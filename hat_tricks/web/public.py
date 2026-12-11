@@ -19,14 +19,16 @@ from hat_tricks.view import (
     preview_overrides,
 )
 from hat_tricks.web.photos import photo_response
-from hat_tricks.web.support import ext
+from hat_tricks.web.support import ext, hat_catalog
 
 bp = Blueprint("public", __name__)
 
 
 def _overrides() -> PreviewOverrides | None:
     """Preview overrides from the query string, off in production."""
-    return preview_overrides(request.args.to_dict(flat=False), ext().settings.app_env)
+    return preview_overrides(
+        request.args.to_dict(flat=False), ext().settings.app_env, catalog=hat_catalog()
+    )
 
 
 def _preview_log(steals: Sequence[Steal], names: dict[str, str]) -> list[StealLogRow]:
@@ -78,18 +80,20 @@ def index() -> Response:
         steals, names = loaded.steals, loaded.names
         log = hat_tricks.store.list_steal_log()
 
+    catalog = hat_catalog()
     view = build_hat_tricks_view(
         raw_schedule=raw_schedule,
         steals=steals,
         names=names,
         now=now,
+        catalog=catalog,
         on_schedule_error=lambda error: current_app.logger.error("hat_schedule: %s", error),
     )
 
     html = render_template(
         "index.html",
         view=view,
-        recent=build_recent_steals(log, now),
+        recent=build_recent_steals(log, now, catalog=catalog),
         refresh_at=_refresh_at(view),
     )
     response = make_response(html)

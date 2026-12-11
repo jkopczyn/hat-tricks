@@ -24,7 +24,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Dialect
 
-from hat_tricks.hats import HAT_IDS
+from hat_tricks.hats import HAT_ID_MAX
 
 PHOTO_ID_LENGTH = 32
 UUID_LENGTH = 36
@@ -73,7 +73,7 @@ hat_steals = Table(
     "hat_steals",
     metadata,
     Column("id", String(UUID_LENGTH), primary_key=True),
-    Column("hat_id", String(16), nullable=False),
+    Column("hat_id", String(HAT_ID_MAX), nullable=False),
     Column(
         "person_id",
         String(UUID_LENGTH),
@@ -84,11 +84,22 @@ hat_steals = Table(
     Column("recorded_by", Text, nullable=True),
     Column("photo_id", String(PHOTO_ID_LENGTH), nullable=True),
     Column("created_at", UtcDateTime, nullable=False),
-    CheckConstraint(
-        "hat_id IN (" + ", ".join(f"'{hat_id}'" for hat_id in HAT_IDS) + ")",
-        name="hat_steals_hat_id_known",
-    ),
+    # There is no check constraint on hat_id: the hats are rows in the hats
+    # table, which an admin can add to while a game is running, so the set of
+    # valid ids is not fixed when the schema is created.
     Index("hat_steals_hat_stolen_at_idx", "hat_id", "stolen_at"),
+)
+
+hats = Table(
+    "hats",
+    metadata,
+    # Only the hats an admin added are rows here. The six built-in hats are in
+    # hat_tricks.hats, and every store puts them before these.
+    Column("id", String(HAT_ID_MAX), primary_key=True),
+    Column("name", Text, nullable=False),
+    Column("photo_id", String(PHOTO_ID_LENGTH), nullable=False),
+    Column("added_by", Text, nullable=True),
+    Column("added_at", UtcDateTime, nullable=False),
 )
 
 hat_schedule = Table(

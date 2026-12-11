@@ -64,6 +64,28 @@ ZERO_HAT_SCHEDULE = json.dumps(
 )
 
 
+# A hat added while the game is running, and a schedule that puts it on shift
+# for the first hour, in place of the wizard.
+SOMBRERO_NAME = "Woven sombrero"
+SOMBRERO_ID = "woven-sombrero"
+SOMBRERO_PHOTO = "a" * 32
+
+SOMBRERO_SCHEDULE = json.dumps(
+    [
+        {
+            "start": "2020-01-01T10:00:00-08:00",
+            "end": "2020-01-01T11:00:00-08:00",
+            "hats": [SOMBRERO_ID],
+        },
+        {
+            "start": "2020-01-01T11:00:00-08:00",
+            "end": "2020-01-01T12:00:00-08:00",
+            "hats": ["crown"],
+        },
+    ]
+)
+
+
 def pacific(iso: str) -> datetime:
     """An instant written as Pacific standard time, as the TS tests write them."""
     return datetime.fromisoformat(f"{iso}-08:00")
@@ -129,6 +151,12 @@ def admin_client(app):
     with client.session_transaction() as session:
         session["admin"] = hashlib.sha256(ADMIN_TOKEN.encode()).hexdigest()
     return client
+
+
+@pytest.fixture
+def sombrero(store):
+    """A hat added mid-game, already in the store."""
+    return store.add_hat(SOMBRERO_NAME, SOMBRERO_PHOTO)
 
 
 @pytest.fixture

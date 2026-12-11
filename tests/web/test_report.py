@@ -18,6 +18,7 @@ from hat_tricks.web.report import (
     REPORT_LIMIT,
     TOO_MANY_REPORTS,
 )
+from tests.web.conftest import SOMBRERO_ID, SOMBRERO_NAME
 
 
 def post_report(client, jpeg=None, **fields):
@@ -284,3 +285,18 @@ def test_limits_each_client_address_separately(client, jpeg_bytes):
     assert post_from("203.0.113.5").status_code == 429
     assert post_from("203.0.113.6").status_code == 303
     assert post_report(client, jpeg=photo).status_code == 303
+
+
+def test_form_lists_a_hat_added_mid_game(client, sombrero):
+    html = client.get("/report").get_data(as_text=True)
+
+    assert f'value="{SOMBRERO_ID}"' in html
+    assert SOMBRERO_NAME in html
+
+
+def test_records_a_report_of_a_hat_added_mid_game(client, store, sombrero, jpeg_bytes):
+    response = post_report(client, hat=SOMBRERO_ID, jpeg=jpeg_bytes(size=(60, 40)))
+
+    assert response.status_code == 303
+    (row,) = store.list_steal_log()
+    assert row.hat_id == SOMBRERO_ID

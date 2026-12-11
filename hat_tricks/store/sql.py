@@ -17,23 +17,28 @@ from sqlalchemy import create_engine, delete, event, insert, select, text, updat
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
-from hat_tricks.hats import is_hat_id
 from hat_tricks.score import Steal
 from hat_tricks.store.schema import (
     SCHEDULE_ROW_ID,
     hat_schedule,
     hat_steals,
+    hats,
     metadata,
     person,
 )
 from hat_tricks.store.types import (
     NAME_MAX,
+    DuplicateHat,
+    HatRow,
     LoadedSteals,
     Person,
     StealLogRow,
     StoredSchedule,
+    hats_with_builtins,
     name_key,
+    new_hat_name_and_id,
     normalize_name,
     public_name,
 )
@@ -139,6 +144,49 @@ class SqlHatStore:
             return postgres_insert
         return sqlite_insert
 
+    def list_hats(self) -> list[HatRow]:
+        query = select(
+            hats.c.id, hats.c.name, hats.c.photo_id, hats.c.added_by, hats.c.added_at
+        ).order_by(hats.c.added_at, hats.c.id)
+        with self.engine.connect() as connection:
+            added = [
+                HatRow(
+                    id=row.id,
+                    name=row.name,
+                    photo_id=row.photo_id,
+                    added_by=row.added_by,
+                    added_at=row.added_at,
+                )
+                for row in connection.execute(query)
+            ]
+        return hats_with_builtins(added)
+
+    def add_hat(self, name: str, photo_id: str, added_by: str | None = None) -> HatRow:
+        taken = {row.id for row in self.list_hats()}
+        normalized, hat_id = new_hat_name_and_id(name, taken)
+        row = HatRow(
+            id=hat_id,
+            name=normalized,
+            photo_id=photo_id,
+            added_by=added_by,
+            added_at=self._created_at(),
+        )
+        try:
+            with self._write_engine.begin() as connection:
+                connection.execute(
+                    insert(hats).values(
+                        id=row.id,
+                        name=row.name,
+                        photo_id=row.photo_id,
+                        added_by=row.added_by,
+                        added_at=row.added_at,
+                    )
+                )
+        except IntegrityError as error:
+            # Another writer took the id between the check above and here.
+            raise DuplicateHat(f"a hat already has the id {hat_id!r}") from error
+        return row
+
     def load_steals(self) -> LoadedSteals:
         query = (
             select(
@@ -154,10 +202,6 @@ class SqlHatStore:
         names: dict[str, str] = {}
         with self.engine.connect() as connection:
             for row in connection.execute(query):
-                if not is_hat_id(row.hat_id):
-                    # The check constraint makes this unreachable; it narrows
-                    # the type rather than filtering anything out.
-                    continue
                 steals.append(
                     Steal(hat_id=row.hat_id, user_id=row.person_id, stolen_at=row.stolen_at)
                 )
@@ -185,8 +229,6 @@ class SqlHatStore:
         rows: list[StealLogRow] = []
         with self.engine.connect() as connection:
             for row in connection.execute(query):
-                if not is_hat_id(row.hat_id):
-                    continue
                 rows.append(
                     StealLogRow(
                         id=row.id,
@@ -268,8 +310,6 @@ class SqlHatStore:
             if row is None:
                 return None
             connection.execute(delete(hat_steals).where(hat_steals.c.id == steal_id))
-        if not is_hat_id(row.hat_id):
-            return None
         return StealLogRow(
             id=row.id,
             hat_id=row.hat_id,

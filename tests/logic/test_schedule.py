@@ -5,6 +5,7 @@ from datetime import datetime
 
 import pytest
 
+from hat_tricks.hats import HATS, HatCatalog, hat_for
 from hat_tricks.schedule import (
     DraftRow,
     Schedule,
@@ -23,6 +24,9 @@ from hat_tricks.schedule import (
 )
 from hat_tricks.timeutil import to_iso
 from tests.logic.decoy_fixture import DECOY_JSON
+
+# A catalog with one added hat, for the parser and the draft.
+WITH_SOMBRERO = HatCatalog(hats=(*HATS, hat_for("sombrero", "Woven sombrero", "c" * 32)))
 
 
 def shift(start: str, end: str, hats: list[str]) -> dict[str, object]:
@@ -105,6 +109,18 @@ class TestParseSchedule:
     def test_rejects_an_unknown_hat_id_and_names_it(self) -> None:
         with pytest.raises(ScheduleParseError, match="beanie"):
             parsed(shift("10:00", "11:00", ["beanie"]))
+
+    def test_accepts_a_hat_id_a_given_catalog_has(self) -> None:
+        raw = json.dumps([shift("10:00", "11:00", ["sombrero"])])
+        with pytest.raises(ScheduleParseError, match="sombrero"):
+            parse_schedule(raw)
+        schedule = parse_schedule(raw, WITH_SOMBRERO)
+        assert schedule[0].hats == ("sombrero",)
+
+    def test_still_rejects_an_unknown_hat_id_with_a_given_catalog(self) -> None:
+        raw = json.dumps([shift("10:00", "11:00", ["beanie"])])
+        with pytest.raises(ScheduleParseError, match="beanie"):
+            parse_schedule(raw, WITH_SOMBRERO)
 
     def test_rejects_duplicate_hats(self) -> None:
         with pytest.raises(ScheduleParseError, match="duplicate hat id: wizard"):
@@ -478,6 +494,15 @@ class TestDrafts:
         )
         with pytest.raises(ScheduleParseError, match="unknown hat"):
             draft_to_json(bad)
+
+    def test_accepts_a_hat_a_given_catalog_has(self) -> None:
+        draft = ScheduleDraft(
+            rows=(DraftRow(start="2020-01-03T14:00", hats=("sombrero",)),),
+            end="2020-01-03T22:00",
+        )
+        with pytest.raises(ScheduleParseError, match="unknown hat"):
+            draft_to_json(draft)
+        assert json.loads(draft_to_json(draft, WITH_SOMBRERO))[0]["hats"] == ["sombrero"]
 
     def test_accepts_a_row_with_no_hats(self) -> None:
         null_shift = ScheduleDraft(

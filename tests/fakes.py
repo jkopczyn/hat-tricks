@@ -16,13 +16,17 @@ from google.api_core.exceptions import NotFound, PreconditionFailed
 from hat_tricks.photos.types import PhotoStore, is_photo_id, new_photo_id
 from hat_tricks.score import Steal
 from hat_tricks.store.types import (
+    BUILTIN_HAT_ROWS,
     NAME_MAX,
+    HatRow,
     HatStore,
     LoadedSteals,
     Person,
     StealLogRow,
     StoredSchedule,
+    hats_with_builtins,
     name_key,
+    new_hat_name_and_id,
     normalize_name,
     public_name,
 )
@@ -48,14 +52,39 @@ class MemoryHatStore(HatStore):
         self._lock = threading.Lock()
         self._people: list[Person] = list(people)
         self._records: list[_Record] = []
+        self._hats: list[HatRow] = []
         self._seq = 0
         self._schedule_override = schedule_override
         self._schedule_raw: str | None = None
         self._schedule_version = 0
         self._clock = clock
         self.fail_load_schedule = False
+        self.fail_list_hats = False
+        self.fail_add_hat = False
         self.fail_find_or_create = False
         self.fail_record_steal = False
+
+    def list_hats(self) -> list[HatRow]:
+        if self.fail_list_hats:
+            raise RuntimeError("store down")
+        with self._lock:
+            return hats_with_builtins(list(self._hats))
+
+    def add_hat(self, name: str, photo_id: str, added_by: str | None = None) -> HatRow:
+        if self.fail_add_hat:
+            raise RuntimeError("store down")
+        with self._lock:
+            taken = {row.id for row in BUILTIN_HAT_ROWS} | {row.id for row in self._hats}
+            normalized, hat_id = new_hat_name_and_id(name, taken)
+            row = HatRow(
+                id=hat_id,
+                name=normalized,
+                photo_id=photo_id,
+                added_by=added_by,
+                added_at=self._clock(),
+            )
+            self._hats.append(row)
+            return row
 
     def _sorted_records(self) -> list[_Record]:
         return sorted(self._records, key=lambda r: (r.row.stolen_at, r.created_at, r.row.id))

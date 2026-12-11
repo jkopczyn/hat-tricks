@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Literal
 
 from hat_tricks.fmt import format_clock_time, format_shift_time
-from hat_tricks.hats import HAT_IDS, HatId, hat_by_id, is_hat_id
+from hat_tricks.hats import BUILTIN_CATALOG, HatCatalog, HatId
 from hat_tricks.schedule import (
     OnState,
     Schedule,
@@ -121,6 +121,7 @@ def build_hat_tricks_view(
     steals: Sequence[Steal],
     names: Mapping[str, str],
     now: datetime,
+    catalog: HatCatalog = BUILTIN_CATALOG,
     on_schedule_error: Callable[[Exception], None] | None = None,
 ) -> HatTricksView:
     """Everything the public page needs, and nothing the schedule would reveal.
@@ -130,18 +131,18 @@ def build_hat_tricks_view(
     """
     schedule: Schedule = ()
     try:
-        schedule = parse_schedule(raw_schedule)
+        schedule = parse_schedule(raw_schedule, catalog)
     # A schedule that does not parse leaves the page on the standing tricorn.
     except Exception as error:
         if on_schedule_error is not None:
             on_schedule_error(error)
 
     state = shift_state(schedule, now)
-    scores = score_hats(schedule, steals, now)
+    scores = score_hats(schedule, steals, now, hat_ids=catalog.ids)
     latest = last_steals(steals, now)
 
     def card(hat_id: HatId) -> HatCardView:
-        hat = hat_by_id(hat_id)
+        hat = catalog.display(hat_id)
         steal = latest.get(hat_id)
         return HatCardView(
             id=hat_id,
@@ -161,7 +162,7 @@ def build_hat_tricks_view(
     if isinstance(state, OnState | StandingState):
         visible: tuple[HatId, ...] = state.hats
     elif state.kind == "done":
-        visible = HAT_IDS
+        visible = catalog.ids
     else:
         visible = ()
 
@@ -173,7 +174,7 @@ def build_hat_tricks_view(
         per_hat=tuple(
             PerHatBoard(
                 id=hat_id,
-                name=hat_by_id(hat_id).name,
+                name=catalog.display(hat_id).name,
                 rows=tuple(rank_tallies(scores.by_hat[hat_id], names)),
             )
             for hat_id in visible
@@ -211,7 +212,11 @@ def _next_line_for(state: OnState) -> str | None:
 
 
 def build_recent_steals(
-    rows: Sequence[StealLogRow], now: datetime, limit: int = RECENT_STEALS_LIMIT
+    rows: Sequence[StealLogRow],
+    now: datetime,
+    limit: int = RECENT_STEALS_LIMIT,
+    *,
+    catalog: HatCatalog = BUILTIN_CATALOG,
 ) -> tuple[RecentStealView, ...]:
     """Rows newest first, as list_steal_log returns them.
 
@@ -223,7 +228,7 @@ def build_recent_steals(
             break
         if row.stolen_at > now:
             continue
-        hat = hat_by_id(row.hat_id)
+        hat = catalog.display(row.hat_id)
         has_photo = row.photo_id is not None
         recent.append(
             RecentStealView(
@@ -245,7 +250,7 @@ def _first(value: str | Sequence[str] | None) -> str | None:
     return value[0] if len(value) > 0 else None
 
 
-def _parse_steals_param(raw: str) -> tuple[Steal, ...]:
+def _parse_steals_param(raw: str, catalog: HatCatalog) -> tuple[Steal, ...]:
     try:
         parsed = json.loads(raw)
     except ValueError:
@@ -260,7 +265,7 @@ def _parse_steals_param(raw: str) -> tuple[Steal, ...]:
         stolen_at = parse_iso_instant(entry.get("stolenAt"))
         hat_id = entry.get("hatId")
         user_id = entry.get("userId")
-        if not is_hat_id(hat_id) or not isinstance(user_id, str) or stolen_at is None:
+        if not catalog.is_id(hat_id) or not isinstance(user_id, str) or stolen_at is None:
             continue
         steals.append(Steal(hat_id=hat_id, user_id=user_id, stolen_at=stolen_at))
     return tuple(steals)
@@ -279,7 +284,10 @@ def _parse_names_param(raw: str | None) -> dict[str, str]:
 
 
 def preview_overrides(
-    params: Mapping[str, str | Sequence[str]], app_env: str | None
+    params: Mapping[str, str | Sequence[str]],
+    app_env: str | None,
+    *,
+    catalog: HatCatalog = BUILTIN_CATALOG,
 ) -> PreviewOverrides | None:
     """Preview-only overrides. A str value is used as is; a sequence gives its first.
 
@@ -298,7 +306,7 @@ def preview_overrides(
     steals = _first(params.get("steals"))
     data = (
         PreviewData(
-            steals=_parse_steals_param(steals),
+            steals=_parse_steals_param(steals, catalog),
             names=_parse_names_param(_first(params.get("names"))),
         )
         if steals is not None

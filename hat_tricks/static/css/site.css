@@ -471,6 +471,12 @@ section {
   gap: 1rem;
 }
 
+/* A card with one image keeps the width one of a pair would have. */
+.hat-card-images-one {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: calc(50% - 0.5rem);
+}
+
 .hat-card-art,
 .hat-card-photo {
   width: 100%;

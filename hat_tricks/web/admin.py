@@ -23,7 +23,7 @@ from flask import (
 )
 
 from hat_tricks.fmt import format_shift_time
-from hat_tricks.hats import HAT_IDS, HATS, Hat, hat_by_id, is_hat_id
+from hat_tricks.hats import Hat
 from hat_tricks.schedule import (
     DraftRow,
     Schedule,
@@ -39,7 +39,13 @@ from hat_tricks.score import Steal
 from hat_tricks.store.types import NAME_MAX, StealLogRow, normalize_name
 from hat_tricks.timeutil import from_pacific_wall
 from hat_tricks.web.auth import ADMIN_NAME, EXPIRED, is_admin, sign_in, sign_out, token_matches
-from hat_tricks.web.support import current_schedule, ext, on_shift_now, raw_schedule
+from hat_tricks.web.support import (
+    current_schedule,
+    ext,
+    hat_catalog,
+    on_shift_now,
+    raw_schedule,
+)
 
 # Full paths, so the index is /admin and not /admin/.
 bp = Blueprint("admin", __name__)
@@ -185,9 +191,9 @@ def sign_out_submit() -> Response:
 
 
 def _hat_choices(at: datetime) -> list[HatChoice]:
-    """The six hats in their usual order, the ones on shift now marked."""
+    """Every hat in play, in catalog order, the ones on shift now marked."""
     on_shift = on_shift_now(at)
-    return [HatChoice(hat=hat_by_id(hat_id), on_shift=hat_id in on_shift) for hat_id in HAT_IDS]
+    return [HatChoice(hat=hat, on_shift=hat.id in on_shift) for hat in hat_catalog().hats]
 
 
 def _log_entries(rows: list[StealLogRow]) -> list[LogEntry]:
@@ -197,10 +203,11 @@ def _log_entries(rows: list[StealLogRow]) -> list[LogEntry]:
     it. A schedule that cannot be read counts as empty.
     """
     schedule = current_schedule()
+    catalog = hat_catalog()
     return [
         LogEntry(
             id=row.id,
-            hat=hat_by_id(row.hat_id),
+            hat=catalog.display(row.hat_id),
             thief=row.thief,
             at_label=format_shift_time(row.stolen_at),
             recorded_by=row.recorded_by,
@@ -228,7 +235,7 @@ def _stored_schedule() -> tuple[Schedule, int, bool]:
             return (), 0, True
         raw, version = stored.raw, stored.version
     try:
-        return parse_schedule(raw), version, False
+        return parse_schedule(raw, hat_catalog()), version, False
     except Exception as error:  # noqa: BLE001 - an unreadable schedule is editable
         current_app.logger.error("hat_schedule: %s", error)
         return (), version, True
@@ -250,10 +257,11 @@ def _stored_editor() -> Editor:
 
 
 def _read_only_shifts(schedule: Schedule) -> list[ReadOnlyShift]:
+    catalog = hat_catalog()
     return [
         ReadOnlyShift(
             label=f"{format_shift_time(shift.start)} to {format_shift_time(shift.end)}",
-            hats=", ".join(hat_by_id(hat_id).name for hat_id in shift.hats) or "No hats",
+            hats=", ".join(catalog.display(hat_id).name for hat_id in shift.hats) or "No hats",
         )
         for shift in schedule
     ]
@@ -280,7 +288,7 @@ def _admin_page(
         log=_log_entries(log),
         steal_count=len(log),
         editor=editor,
-        hats=HATS,
+        hats=hat_catalog().hats,
         read_only_shifts=_read_only_shifts(_stored_schedule()[0]) if editor.read_only else [],
         env_note=SCHEDULE_FROM_ENV,
     )
@@ -300,7 +308,7 @@ def _off_shift_warning(hat: Hat, stolen_at: datetime) -> str | None:
     failure is logged and no warning is shown.
     """
     try:
-        schedule = parse_schedule(raw_schedule())
+        schedule = parse_schedule(raw_schedule(), hat_catalog())
     except Exception as error:  # noqa: BLE001 - the steal is recorded either way
         current_app.logger.error("hat_schedule: %s", error)
         return None
@@ -330,9 +338,10 @@ def record_steal() -> Response:
     wall = request.form.get("stolen_at", "").strip()
     entered = Entered(hat=hat_value, thief=thief_value, stolen_at=wall)
 
-    if not is_hat_id(hat_value):
+    catalog = hat_catalog()
+    if not catalog.is_id(hat_value):
         return _admin_page(entered=entered, record_error=PICK_A_HAT, status=400)
-    hat = hat_by_id(hat_value)
+    hat = catalog.hat(hat_value)
 
     thief = normalize_name(thief_value)
     if not thief:
@@ -467,7 +476,7 @@ def save_schedule() -> Response:
         return _editor_page(rows, end, version, SCHEDULE_REFUSED, 400)
 
     try:
-        json_text = draft_to_json(ScheduleDraft(rows=_draft_rows(rows), end=end))
+        json_text = draft_to_json(ScheduleDraft(rows=_draft_rows(rows), end=end), hat_catalog())
     except ScheduleParseError as error:
         message = str(error)
         return _editor_page(rows, end, version, message[:1].upper() + message[1:], 400)
