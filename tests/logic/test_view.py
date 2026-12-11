@@ -571,3 +571,22 @@ class TestRecordHolders:
             "slouch",
             "crown",
         ]
+
+
+class TestHoldsAfterTheWeekend:
+    def test_stops_a_hold_at_the_end_of_the_last_shift(self) -> None:
+        # The wizard was stolen at 10:05 and never stolen again. An hour after
+        # the weekend ended, the record is still the 3h 55m to the 14:00 end.
+        view = build(at("15:00"))
+        assert view.state.kind == "done"
+        wizard = next(board for board in view.per_hat if board.id == "wizard")
+        assert wizard.holds == (HoldRow(user_id="u1", name="Ada", length_label="3h 55m"),)
+
+    def test_keeps_running_a_hold_to_now_without_a_schedule(self) -> None:
+        # The standing tricorn has no last shift to stop at, so its hold runs
+        # to the clock as always.
+        steals = [Steal(hat_id="tricorn", user_id="u1", stolen_at=at("10:05"))]
+        view = build(at("15:00"), raw_schedule=None, steals=steals)
+        assert view.state.kind == "standing"
+        tricorn = next(board for board in view.per_hat if board.id == "tricorn")
+        assert tricorn.holds == (HoldRow(user_id="u1", name="Ada", length_label="4h 55m"),)

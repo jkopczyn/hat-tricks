@@ -184,6 +184,11 @@ def build_hat_tricks_view(
             ),
         )
 
+    # Once the last shift is over nothing can be stolen again, so a hold stops
+    # at the end of the weekend rather than growing for as long as the page is
+    # up. Without a schedule there is no end, and the hold runs to the clock.
+    holds_until = min(now, schedule[-1].end) if schedule else now
+
     def board(hat_id: HatId) -> PerHatBoard:
         return PerHatBoard(
             id=hat_id,
@@ -195,7 +200,7 @@ def build_hat_tricks_view(
                     name=names.get(hold.user_id, "Unknown"),
                     length_label=format_hold_length(hold.length),
                 )
-                for hold in longest_holds(steals, hat_id, now)[:LONGEST_HOLDS_LIMIT]
+                for hold in longest_holds(steals, hat_id, holds_until)[:LONGEST_HOLDS_LIMIT]
             ),
         )
 
