@@ -2,6 +2,10 @@
 
 The browser is given only the hats on shift now, the current shift's end and
 the following shift's end. The schedule itself never reaches it.
+
+One visitor sees a little more: the phone whose report cookie names the victim
+of an unanswered mid-selfie claim is asked about that claim, and nobody else
+is told it exists.
 """
 
 from collections.abc import Sequence
@@ -13,13 +17,16 @@ from hat_tricks.score import Steal
 from hat_tricks.store.types import StealLogRow, public_name
 from hat_tricks.view import (
     HatTricksView,
+    MidSelfieBanner,
     PreviewOverrides,
     build_hat_tricks_view,
+    build_mid_selfie_banners,
     build_recent_steals,
+    mid_selfie_scores,
     preview_overrides,
 )
 from hat_tricks.web.photos import photo_response
-from hat_tricks.web.support import ext
+from hat_tricks.web.support import ext, viewer_person_id
 
 bp = Blueprint("public", __name__)
 
@@ -69,20 +76,27 @@ def index() -> Response:
     else:
         raw_schedule = hat_tricks.store.load_schedule().raw
 
+    banners: tuple[MidSelfieBanner, ...] = ()
     if overrides is not None and overrides.data is not None:
+        # Preview steals are made up, so there are no claims to score or ask about.
         steals: Sequence[Steal] = overrides.data.steals
         names = dict(overrides.data.names)
         log = _preview_log(steals, names)
+        claims = ()
     else:
         loaded = hat_tricks.store.load_steals()
         steals, names = loaded.steals, loaded.names
         log = hat_tricks.store.list_steal_log()
+        stored_claims = hat_tricks.store.list_mid_selfie_claims()
+        claims = mid_selfie_scores(stored_claims, log)
+        banners = build_mid_selfie_banners(stored_claims, log, viewer_person_id())
 
     view = build_hat_tricks_view(
         raw_schedule=raw_schedule,
         steals=steals,
         names=names,
         now=now,
+        claims=claims,
         on_schedule_error=lambda error: current_app.logger.error("hat_schedule: %s", error),
     )
 
@@ -91,6 +105,7 @@ def index() -> Response:
         view=view,
         recent=build_recent_steals(log, now),
         refresh_at=_refresh_at(view),
+        claim_banners=banners,
     )
     response = make_response(html)
     response.headers["Cache-Control"] = "no-store"

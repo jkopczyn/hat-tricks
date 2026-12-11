@@ -39,12 +39,11 @@ from hat_tricks.store.types import (
     normalize_name,
 )
 from hat_tricks.web.imaging import UnreadablePhoto, process_photo
-from hat_tricks.web.support import HatTricks, ext, on_shift_now
+from hat_tricks.web.support import NAME_COOKIE, HatTricks, ext, on_shift_now
 
 bp = Blueprint("report", __name__)
 
 PUBLIC_PAGE = "/"
-NAME_COOKIE = "hat_tricks_name"
 COOKIE_MAX_AGE = 365 * 24 * 60 * 60
 
 PICK_A_HAT = "Pick which hat was stolen."

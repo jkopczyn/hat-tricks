@@ -1,7 +1,8 @@
 """The Flask application.
 
 Gunicorn runs "hat_tricks.web:create_app()". The blueprints are public (the
-page and the photos), report (the self-report form) and admin.
+page and the photos), report (the self-report form), claims (the victim's
+answer to a mid-selfie claim) and admin.
 """
 
 import os
@@ -72,10 +73,11 @@ def create_app(
         store=store, photos=photos, clock=clock, settings=settings, classifier=classifier
     )
 
-    from hat_tricks.web import admin, public, report
+    from hat_tricks.web import admin, claims, public, report
 
     app.register_blueprint(public.bp)
     app.register_blueprint(report.bp)
+    app.register_blueprint(claims.bp)
     app.extensions[report.LIMIT_KEY] = report.ReportLimit()
     app.register_blueprint(admin.bp)
 
