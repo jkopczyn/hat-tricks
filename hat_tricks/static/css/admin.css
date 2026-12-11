@@ -370,3 +370,18 @@
   line-height: 1.25rem;
   color: var(--ink-80);
 }
+
+/* A steal's mid-selfie claim, under its meta line in the log. */
+
+.log-claim {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
+.claim-decide {
+  display: flex;
+  gap: 0.375rem;
+}

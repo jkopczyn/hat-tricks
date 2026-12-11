@@ -42,6 +42,7 @@ from hat_tricks.score import Steal
 from hat_tricks.store.types import (
     NAME_MAX,
     ConcurrentWrite,
+    MidSelfieClaim,
     StealLogRow,
     name_key,
     normalize_name,
@@ -67,6 +68,20 @@ BAD_TIME = "That time isn't valid."
 FUTURE_TIME = "That time is in the future."
 STEAL_GONE = "That steal is gone."
 DELETED = "Deleted"
+
+CLAIM_GONE = "That mid-selfie claim is gone."
+CLAIM_CONFIRMED = "Mid-selfie claim confirmed."
+CLAIM_REJECTED = "Mid-selfie claim rejected."
+
+# What the log calls each status. A claim the timestamp gate refused says so,
+# because an admin who confirms it is overriding the clock, not the victim.
+CLAIM_LABELS = {
+    "rejected_gate": "rejected (outside the window)",
+    "pending": "pending",
+    "provisional": "provisional",
+    "confirmed": "confirmed",
+    "rejected": "rejected",
+}
 
 MERGE_PICK_NAMES = "Pick the name to merge away and the name to keep."
 MERGE_SAME_PLAYER = "Those are the same player."
@@ -185,6 +200,8 @@ class LogEntry:
     recorded_by: str | None
     photo_url: str | None
     off_shift: bool
+    claim_id: str | None = None
+    claim_label: str | None = None
 
 
 def require_admin(view: Callable[..., Response]) -> Callable[..., Response]:
@@ -241,25 +258,31 @@ def _hat_choices(at: datetime) -> list[HatChoice]:
     return [HatChoice(hat=hat_by_id(hat_id), on_shift=hat_id in on_shift) for hat_id in HAT_IDS]
 
 
-def _log_entries(rows: list[StealLogRow]) -> list[LogEntry]:
+def _log_entries(rows: list[StealLogRow], claims: list[MidSelfieClaim]) -> list[LogEntry]:
     """The steal log, with the off-shift flag worked out against the schedule now.
 
     The flag is not stored, so editing the schedule changes which steals carry
     it. A schedule that cannot be read counts as empty.
     """
     schedule = current_schedule()
-    return [
-        LogEntry(
-            id=row.id,
-            hat=hat_by_id(row.hat_id),
-            thief=row.thief,
-            at_label=format_shift_time(row.stolen_at),
-            recorded_by=row.recorded_by,
-            photo_url=f"/photos/{row.photo_id}.jpg" if row.photo_id else None,
-            off_shift=is_off_shift(schedule, row.hat_id, row.stolen_at),
+    by_steal = {claim.steal_id: claim for claim in claims}
+    entries: list[LogEntry] = []
+    for row in rows:
+        claim = by_steal.get(row.id)
+        entries.append(
+            LogEntry(
+                id=row.id,
+                hat=hat_by_id(row.hat_id),
+                thief=row.thief,
+                at_label=format_shift_time(row.stolen_at),
+                recorded_by=row.recorded_by,
+                photo_url=f"/photos/{row.photo_id}.jpg" if row.photo_id else None,
+                off_shift=is_off_shift(schedule, row.hat_id, row.stolen_at),
+                claim_id=claim.id if claim is not None else None,
+                claim_label=CLAIM_LABELS.get(claim.status) if claim is not None else None,
+            )
         )
-        for row in rows
-    ]
+    return entries
 
 
 def _stored_schedule() -> tuple[Schedule, int, bool]:
@@ -340,7 +363,7 @@ def _admin_page(
         merge_error=merge_error,
         people=hat_tricks.store.list_people(),
         name_max=NAME_MAX,
-        log=_log_entries(log),
+        log=_log_entries(log, hat_tricks.store.list_mid_selfie_claims()),
         steal_count=len(log),
         editor=editor,
         generator=generator,
@@ -439,6 +462,28 @@ def delete_steal(steal_id: str) -> Response:
             # A photo left behind is unreachable from the app.
             current_app.logger.exception("could not delete photo %s", row.photo_id)
     flash(DELETED)
+    return make_response(redirect(ADMIN_PAGE, code=303))
+
+
+@bp.post("/admin/claims/<claim_id>/decide")
+@require_admin
+def decide_claim(claim_id: str) -> Response:
+    """Confirm or reject a mid-selfie claim, whatever its status was."""
+    hat_tricks = ext()
+    decision = request.form.get("decision", "")
+    if not STEAL_ID_PATTERN.fullmatch(claim_id) or decision not in ("confirm", "reject"):
+        flash(CLAIM_GONE)
+        return make_response(redirect(ADMIN_PAGE, code=303))
+    claim = hat_tricks.store.decide_mid_selfie_claim(
+        claim_id,
+        status="confirmed" if decision == "confirm" else "rejected",
+        decided_by="admin",
+        decided_at=hat_tricks.clock(),
+    )
+    if claim is None:
+        flash(CLAIM_GONE)
+    else:
+        flash(CLAIM_CONFIRMED if decision == "confirm" else CLAIM_REJECTED)
     return make_response(redirect(ADMIN_PAGE, code=303))
 
 
