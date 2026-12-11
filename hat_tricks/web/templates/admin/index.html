@@ -107,6 +107,79 @@
         {% endfor %}
       </ul>
     {% else %}
+      <form class="card generator" method="post" action="/admin/schedule/generate">
+        <h3 class="generator-title">Generate shifts</h3>
+        <p class="muted small">
+          Fills the rows below with a random pattern that gives every hat about the same number of
+          shifts and keeps a hat off two shifts in a row. Nothing is saved until you save the
+          schedule, so you can edit the result or generate another one.
+        </p>
+        <input type="hidden" name="version" value="{{ editor.version }}" />
+        <div class="generator-grid">
+          <div class="form-row">
+            <label class="field-label" for="gen-start">First shift starts</label>
+            <input
+              class="field"
+              id="gen-start"
+              name="gen-start"
+              type="datetime-local"
+              value="{{ generator.start }}"
+            />
+          </div>
+          <div class="form-row">
+            <label class="field-label" for="gen-end">Last shift ends</label>
+            <input
+              class="field"
+              id="gen-end"
+              name="gen-end"
+              type="datetime-local"
+              value="{{ generator.end }}"
+            />
+          </div>
+          <div class="form-row">
+            <label class="field-label" for="gen-minutes">Shift length (minutes)</label>
+            <input
+              class="field"
+              id="gen-minutes"
+              name="gen-minutes"
+              type="number"
+              min="1"
+              step="1"
+              value="{{ generator.minutes }}"
+            />
+          </div>
+          <div class="form-row">
+            <label class="field-label" for="gen-hats-per-shift">Hats per shift</label>
+            <input
+              class="field"
+              id="gen-hats-per-shift"
+              name="gen-hats-per-shift"
+              type="number"
+              min="0"
+              max="{{ hats | length }}"
+              step="1"
+              value="{{ generator.hats_per_shift }}"
+            />
+          </div>
+          <div class="form-row">
+            <label class="field-label" for="gen-null-shifts">Null shifts</label>
+            <input
+              class="field"
+              id="gen-null-shifts"
+              name="gen-null-shifts"
+              type="number"
+              min="0"
+              step="1"
+              value="{{ generator.null_shifts }}"
+            />
+          </div>
+        </div>
+        {% if generator.error %}
+          <p class="error" role="alert">{{ generator.error }}</p>
+        {% endif %}
+        <button class="button-small generator-button" type="submit">Generate shifts</button>
+      </form>
+
       <form class="editor" method="post" action="/admin/schedule">
         <input type="hidden" name="version" value="{{ editor.version }}" />
         {# Enter in a field submits with the first submit button, so it must be a save. #}
