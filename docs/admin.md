@@ -33,6 +33,12 @@ because the session stores a hash of the token it was created with.
   "Off shift" badge if the hat was not stealable at that time according to the
   current schedule. Delete reverses a steal; the rules say off-shift steals are
   punished by reversal, and this is how. Deleting also removes the photo.
+- **Mid-selfie claims.** A steal whose thief claimed the victim was taking
+  their own selfie shows "Mid-selfie:" and where the claim stands. Pending
+  means it is waiting for the victim, provisional means the photo check said
+  yes and the two points already count, and confirmed or rejected means it is
+  settled. Confirm and Reject set it yourself, whatever it said before,
+  including a claim that was refused for being outside the five-minute window.
 - **Shift schedule.** Each row is one shift: a start time in Pacific time and
   the hats that can be stolen during it. A shift runs until the next one
   starts; the last one runs until "Last shift ends". A row can have no hats if
@@ -55,6 +61,9 @@ it private is a matter of not posting it anywhere else.
 
 Players report their own steals at `/report` with a photo. Reports are
 accepted whether or not the hat was on shift; the badge in the steal log tells
-you which ones to look at. A phone can send at most 300 reports in ten minutes
+you which ones to look at. A thief can also tick a box to say the victim was
+taking a selfie for their own steal at the time. That is worth two points, and
+the victim is asked to confirm it on the public page, on the phone they
+reported from. A phone can send at most 300 reports in ten minutes
 before it is told to wait; the limit is per network address, so a venue's
 shared Wi-Fi counts as one phone.
