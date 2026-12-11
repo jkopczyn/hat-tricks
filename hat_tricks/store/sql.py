@@ -428,6 +428,11 @@ class SqlHatStore:
             created_at=self._created_at(),
         )
         with self._write_engine.begin() as connection:
+            found = connection.execute(
+                select(person.c.id).where(person.c.id == person_id)
+            ).one_or_none()
+            if found is None:
+                raise ValueError(f"no person with id {person_id!r}")
             connection.execute(statement)
         return bonus_id
 

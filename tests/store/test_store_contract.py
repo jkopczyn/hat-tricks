@@ -275,3 +275,15 @@ def test_refuses_a_bonus_with_a_naive_awarded_at(store: HatStore) -> None:
             recorded_by="admin",
         )
     assert store.list_bonuses() == []
+
+
+def test_refuses_a_bonus_for_someone_who_is_not_in_the_store(store: HatStore) -> None:
+    with pytest.raises(ValueError):
+        store.record_bonus(
+            person_id="11111111-1111-4111-8111-111111111111",
+            points=5,
+            reason="Added a hat",
+            awarded_at=AT,
+            recorded_by="admin",
+        )
+    assert store.list_bonuses() == []
