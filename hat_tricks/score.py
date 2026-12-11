@@ -1,5 +1,5 @@
 """Scoring: theft points, points per shift change held through, and a bonus for
-ending someone else's hold.
+ending the hold that was in progress.
 
 Track A owns the types and constants here. The function bodies are Track B's.
 """
@@ -156,7 +156,9 @@ def score_hats(
         book = _TallyBook()
 
         # The shift changes each steal held through, in order, so a steal can
-        # pay its thief for the hold it broke.
+        # pay its thief for the hold it broke. Every steal of a hat after the
+        # first ends a hold, including a second steal reported by the player
+        # who already had the hat.
         held_changes: list[int] = []
         for index, steal in enumerate(hat_steals):
             is_last = index == len(hat_steals) - 1

@@ -372,6 +372,24 @@ class TestStreakBreakBonus:
         assert points(scores.overall, "a") == 9
         assert points(scores.overall, "b") == 8
 
+    def test_pays_a_player_who_reports_the_same_hat_twice_in_a_row(self) -> None:
+        # score_hats already treats two steals in a row by one player as two
+        # separate holds, each with its own theft points and holding points, so
+        # the second one is paid for the hold the first one ended. Ada gets 5
+        # plus 1 for holding through 10:00, then 5 plus 1 for breaking that
+        # hold, plus 1 for holding through 11:00.
+        scores = score_hats(
+            SCHEDULE,
+            [
+                steal("wizard", "a", at("09:30:00")),
+                steal("wizard", "a", at("10:30:00")),
+            ],
+            at("11:30:00"),
+            grace=NO_GRACE,
+        )
+        assert points(scores.overall, "a") == 13
+        assert steal_count(scores.overall, "a") == 2
+
 
 class TestRankTallies:
     names = {"a": "Ada", "b": "Bo", "c": "Cy"}
