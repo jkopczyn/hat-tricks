@@ -36,7 +36,7 @@ from hat_tricks.schedule import (
     parse_schedule,
 )
 from hat_tricks.score import Steal
-from hat_tricks.store.types import NAME_MAX, StealLogRow, normalize_name
+from hat_tricks.store.types import NAME_MAX, StealLogRow, name_key, normalize_name
 from hat_tricks.timeutil import from_pacific_wall
 from hat_tricks.web.auth import ADMIN_NAME, EXPIRED, is_admin, sign_in, sign_out, token_matches
 from hat_tricks.web.support import current_schedule, ext, on_shift_now, raw_schedule
@@ -58,6 +58,11 @@ BAD_TIME = "That time isn't valid."
 FUTURE_TIME = "That time is in the future."
 STEAL_GONE = "That steal is gone."
 DELETED = "Deleted"
+
+MERGE_PICK_NAMES = "Pick the name to merge away and the name to keep."
+MERGE_SAME_PLAYER = "Those are the same player."
+MERGE_UNCONFIRMED = "Tick the box to confirm the merge."
+MERGE_RETRY = "The merge didn't happen. Reload the page and try again."
 
 SCHEDULE_SAVED = "Schedule saved."
 SCHEDULE_UNREADABLE_FORM = "That schedule couldn't be read. Reload and try again."
@@ -84,6 +89,18 @@ class Entered:
     hat: str = ""
     thief: str = ""
     stolen_at: str = ""
+
+
+@dataclass(frozen=True)
+class MergeEntered:
+    """What the admin typed into the merge form, so an error page can give it back."""
+
+    from_name: str = ""
+    into_name: str = ""
+
+
+def merge_unknown_name(name: str) -> str:
+    return f'There\'s no player named "{name}".'
 
 
 @dataclass(frozen=True)
@@ -263,6 +280,8 @@ def _admin_page(
     *,
     entered: Entered | None = None,
     record_error: str | None = None,
+    merge_entered: MergeEntered | None = None,
+    merge_error: str | None = None,
     editor: Editor | None = None,
     status: int = 200,
 ) -> Response:
@@ -275,6 +294,8 @@ def _admin_page(
         choices=_hat_choices(hat_tricks.clock()),
         entered=entered or Entered(),
         record_error=record_error,
+        merge_entered=merge_entered or MergeEntered(),
+        merge_error=merge_error,
         people=hat_tricks.store.list_people(),
         name_max=NAME_MAX,
         log=_log_entries(log),
@@ -375,6 +396,46 @@ def delete_steal(steal_id: str) -> Response:
             # A photo left behind is unreachable from the app.
             current_app.logger.exception("could not delete photo %s", row.photo_id)
     flash(DELETED)
+    return make_response(redirect(ADMIN_PAGE, code=303))
+
+
+@bp.post("/admin/players/merge")
+@require_admin
+def merge_players() -> Response:
+    hat_tricks = ext()
+    from_value = request.form.get("from_name", "")
+    into_value = request.form.get("into_name", "")
+    entered = MergeEntered(from_name=from_value, into_name=into_value)
+
+    def refuse(message: str) -> Response:
+        return _admin_page(merge_entered=entered, merge_error=message, status=400)
+
+    from_name = normalize_name(from_value)
+    into_name = normalize_name(into_value)
+    if not from_name or not into_name:
+        return refuse(MERGE_PICK_NAMES)
+    if not request.form.get("confirm"):
+        return refuse(MERGE_UNCONFIRMED)
+
+    people = {name_key(person.name): person for person in hat_tricks.store.list_people()}
+    merged_away = people.get(name_key(from_name))
+    kept = people.get(name_key(into_name))
+    if merged_away is None:
+        return refuse(merge_unknown_name(from_name))
+    if kept is None:
+        return refuse(merge_unknown_name(into_name))
+    if merged_away.id == kept.id:
+        return refuse(MERGE_SAME_PLAYER)
+
+    # The names came from list_people, so the only way the store refuses now is
+    # a change between that read and this write, which the admin can retry.
+    try:
+        hat_tricks.store.merge_people(merged_away.id, kept.id)
+    except ValueError as error:
+        current_app.logger.error("merge_people: %s", error)
+        return refuse(MERGE_RETRY)
+
+    flash(f"Merged {merged_away.name} into {kept.name}.")
     return make_response(redirect(ADMIN_PAGE, code=303))
 
 

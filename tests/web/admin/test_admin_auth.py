@@ -69,6 +69,10 @@ class TestGating:
             ("/admin/steals", {"hat": "wizard", "thief": "Ada"}),
             ("/admin/steals/11111111-1111-4111-8111-111111111111/delete", {}),
             ("/admin/schedule", schedule_form(version=0)),
+            (
+                "/admin/players/merge",
+                {"from_name": "Adaa", "into_name": "Ada", "confirm": "on"},
+            ),
         ]
         for path, data in posts:
             response = client.post(path, data=data)
