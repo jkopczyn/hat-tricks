@@ -81,6 +81,9 @@ HAT_EXISTS = "There's already a hat with that name."
 HAT_PHOTO_REQUIRED = "Add a photo of the hat."
 HAT_PHOTO_TOO_LARGE = "That photo is larger than 10 MB."
 HAT_PHOTO_UNREADABLE = "That file isn't a photo we can read."
+# The hat is added before the bonus is recorded, and removing a hat is not
+# something the admin tool can do, so a failed bonus is reported instead.
+BONUS_NOT_RECORDED = "{person}'s points for it weren't recorded."
 
 SCHEDULE_SAVED = "Schedule saved."
 SCHEDULE_UNREADABLE_FORM = "That schedule couldn't be read. Reload and try again."
@@ -518,14 +521,19 @@ def add_hat() -> Response:
 
     flash(f"Added the {hat.name}.")
     if person is not None:
-        hat_tricks.store.record_bonus(
-            person_id=person.id,
-            points=ADD_HAT_POINTS,
-            reason=f"Added the {hat.name}",
-            awarded_at=hat_tricks.clock(),
-            recorded_by=ADMIN_NAME,
-        )
-        flash(f"{person.name} gets {ADD_HAT_POINTS} points for adding it.")
+        try:
+            hat_tricks.store.record_bonus(
+                person_id=person.id,
+                points=ADD_HAT_POINTS,
+                reason=f"Added the {hat.name}",
+                awarded_at=hat_tricks.clock(),
+                recorded_by=ADMIN_NAME,
+            )
+        except Exception as error:  # noqa: BLE001 - the hat is added either way
+            current_app.logger.error("hat_bonus: %s", error)
+            flash(BONUS_NOT_RECORDED.format(person=person.name))
+        else:
+            flash(f"{person.name} gets {ADD_HAT_POINTS} points for adding it.")
     return make_response(redirect(ADMIN_PAGE, code=303))
 
 

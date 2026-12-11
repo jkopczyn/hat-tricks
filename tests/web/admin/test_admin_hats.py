@@ -2,10 +2,13 @@
 
 import io
 
+import pytest
+
 from hat_tricks.hats import HAT_IDS, HAT_NAME_MAX
 from hat_tricks.score import ADD_HAT_POINTS
 from hat_tricks.web.admin import (
     BONUS_GONE,
+    BONUS_NOT_RECORDED,
     HAT_EXISTS,
     HAT_NAME_REQUIRED,
     HAT_NAME_TOO_LONG,
@@ -142,6 +145,36 @@ class TestAddHat:
         assert response.status_code == 303
         assert response.headers["Location"] == SIGN_IN
         assert len(store.list_hats()) == len(HAT_IDS)
+
+
+class TestAddHatFailures:
+    """What is left behind when a write fails part of the way through."""
+
+    def test_keeps_no_photo_when_the_hat_cannot_be_stored(
+        self, admin_client, store, photos, jpeg_bytes
+    ):
+        store.fail_add_hat = True
+
+        with pytest.raises(RuntimeError):
+            post_hat(admin_client, jpeg=photo(jpeg_bytes))
+
+        assert photos.photos == {}
+        assert len(store.list_hats()) == len(HAT_IDS)
+
+    def test_keeps_the_hat_and_says_so_when_the_bonus_cannot_be_recorded(
+        self, admin_client, store, jpeg_bytes
+    ):
+        store.fail_record_bonus = True
+
+        response = post_hat(admin_client, added_by="Ada", jpeg=photo(jpeg_bytes))
+
+        assert response.status_code == 303
+        assert store.list_hats()[-1].id == "woven-sombrero"
+        assert store.list_bonuses() == []
+        body = text(admin_client.get("/admin"))
+        assert "Added the Woven sombrero." in body
+        assert BONUS_NOT_RECORDED.format(person="Ada") in body
+        assert f"{ADD_HAT_POINTS} points for adding it" not in body
 
 
 class TestStealsOfAnAddedHat:
