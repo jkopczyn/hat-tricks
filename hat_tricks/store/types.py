@@ -203,8 +203,9 @@ class HatStore(Protocol):
     ) -> str:
         """Record a mid-selfie claim on this steal and return the new claim id.
 
-        Raises ValueError when the steal does not exist, when a named victim
-        does not exist, or when a field is not one of the accepted values.
+        A steal carries at most one claim. Raises ValueError when the steal
+        does not exist or already has a claim, when a named victim does not
+        exist, or when a field is not one of the accepted values.
         """
         ...
 

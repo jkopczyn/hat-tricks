@@ -350,6 +350,17 @@ def test_refuses_a_claim_on_an_unknown_steal_or_victim(store: HatStore) -> None:
     assert store.list_mid_selfie_claims() == []
 
 
+def test_refuses_a_second_claim_on_one_steal(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    steal_id = store.record_steal(Steal(hat_id="wizard", user_id=ada.id, stolen_at=AT), "Ada")
+    claim_id = record_claim(store, steal_id, None)
+
+    with pytest.raises(ValueError):
+        record_claim(store, steal_id, None)
+
+    assert [claim.id for claim in store.list_mid_selfie_claims()] == [claim_id]
+
+
 def test_refuses_a_claim_field_it_does_not_know(store: HatStore) -> None:
     ada = store.find_or_create_person("Ada")
     steal_id = store.record_steal(Steal(hat_id="wizard", user_id=ada.id, stolen_at=AT), "Ada")

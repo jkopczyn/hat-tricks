@@ -381,6 +381,11 @@ class SqlHatStore:
             ).one_or_none()
             if found is None:
                 raise ValueError(f"no steal with id {steal_id!r}")
+            held = connection.execute(
+                select(mid_selfie_claim.c.id).where(mid_selfie_claim.c.steal_id == steal_id)
+            ).one_or_none()
+            if held is not None:
+                raise ValueError(f"steal {steal_id!r} already has a mid-selfie claim")
             if victim_person_id is not None:
                 victim = connection.execute(
                     select(person.c.id).where(person.c.id == victim_person_id)

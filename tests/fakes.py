@@ -198,6 +198,8 @@ class MemoryHatStore(HatStore):
         with self._lock:
             if not any(record.row.id == steal_id for record in self._records):
                 raise ValueError(f"no steal with id {steal_id!r}")
+            if any(claim.steal_id == steal_id for claim in self._claims):
+                raise ValueError(f"steal {steal_id!r} already has a mid-selfie claim")
             if victim_person_id is not None and not any(
                 person.id == victim_person_id for person in self._people
             ):

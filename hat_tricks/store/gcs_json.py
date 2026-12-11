@@ -357,6 +357,8 @@ class GcsJsonHatStore:
         def change(data: Data) -> tuple[str, bool]:
             if not any(row["id"] == steal_id for row in data["steals"]):
                 raise ValueError(f"no steal with id {steal_id!r}")
+            if any(row["steal_id"] == steal_id for row in _claims(data)):
+                raise ValueError(f"steal {steal_id!r} already has a mid-selfie claim")
             if victim_person_id is not None and not any(
                 row["id"] == victim_person_id for row in data["people"]
             ):
