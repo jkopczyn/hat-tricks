@@ -297,3 +297,14 @@ def test_overall_board_counts_a_bonus_for_someone_with_no_steals(client, store, 
     # The bonus is in the points column and counts as no steal.
     assert re.search(r'Grace</td>\s*<td class="board-number">0</td>', html[row - 40 :])
     assert "Added the Woven sombrero" not in html
+
+
+def test_falls_back_to_the_builtin_hats_when_the_hat_list_cannot_be_read(
+    client, store, sombrero, schedule
+):
+    store.fail_list_hats = True
+
+    html = page(client)
+
+    assert "Wizard hat" in html
+    assert SOMBRERO_NAME not in html

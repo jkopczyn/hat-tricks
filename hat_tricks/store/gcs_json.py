@@ -41,7 +41,6 @@ from google.api_core.exceptions import NotFound, PreconditionFailed
 
 from hat_tricks.score import Steal
 from hat_tricks.store.types import (
-    BUILTIN_HAT_ROWS,
     NAME_MAX,
     BonusRow,
     HatRow,
@@ -206,8 +205,19 @@ class GcsJsonHatStore:
 
     def add_hat(self, name: str, photo_id: str, added_by: str | None = None) -> HatRow:
         def change(data: Data) -> tuple[HatRow, bool]:
-            taken = {row.id for row in BUILTIN_HAT_ROWS} | {row["id"] for row in data["hats"]}
-            normalized, hat_id = new_hat_name_and_id(name, taken)
+            existing = hats_with_builtins(
+                [
+                    HatRow(
+                        id=row["id"],
+                        name=row["name"],
+                        photo_id=row["photo_id"],
+                        added_by=row["added_by"],
+                        added_at=_from_text(row["added_at"]),
+                    )
+                    for row in data["hats"]
+                ]
+            )
+            normalized, hat_id = new_hat_name_and_id(name, existing)
             added_at = self._next_created_at(data)
             data["hats"].append(
                 {

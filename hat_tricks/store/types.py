@@ -6,7 +6,7 @@ The tests also run against the in-memory fake in tests/fakes.py.
 """
 
 import re
-from collections.abc import Container, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import NamedTuple, Protocol
@@ -78,9 +78,13 @@ def hats_with_builtins(added: Sequence[HatRow]) -> list[HatRow]:
     return [*BUILTIN_HAT_ROWS, *added]
 
 
-def new_hat_name_and_id(name: str, taken: Container[str]) -> tuple[str, HatId]:
+def new_hat_name_and_id(name: str, existing: Sequence[HatRow]) -> tuple[str, HatId]:
     """The stored name and the id for a new hat, with every refusal add_hat
     promises. Every backend validates a new hat through this.
+
+    A name is a duplicate when its id is taken or when a hat already has that
+    name, ignoring case. Two hats with one name would give the pages two
+    boards and two cards with the same heading.
     """
     normalized = normalize_name(name)
     if not normalized:
@@ -90,8 +94,10 @@ def new_hat_name_and_id(name: str, taken: Container[str]) -> tuple[str, HatId]:
     hat_id = hat_id_from_name(normalized)
     if not hat_id:
         raise ValueError("a hat name needs a letter or a digit in it")
-    if hat_id in taken:
+    if hat_id in {row.id for row in existing}:
         raise DuplicateHat(f"a hat already has the id {hat_id!r}")
+    if normalized.casefold() in {row.name.casefold() for row in existing}:
+        raise DuplicateHat(f"a hat is already called {normalized!r}")
     return normalized, hat_id
 
 

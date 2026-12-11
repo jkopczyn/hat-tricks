@@ -16,7 +16,6 @@ from google.api_core.exceptions import NotFound, PreconditionFailed
 from hat_tricks.photos.types import PhotoStore, is_photo_id, new_photo_id
 from hat_tricks.score import Steal
 from hat_tricks.store.types import (
-    BUILTIN_HAT_ROWS,
     NAME_MAX,
     BonusRow,
     HatRow,
@@ -84,8 +83,7 @@ class MemoryHatStore(HatStore):
         if self.fail_add_hat:
             raise RuntimeError("store down")
         with self._lock:
-            taken = {row.id for row in BUILTIN_HAT_ROWS} | {row.id for row in self._hats}
-            normalized, hat_id = new_hat_name_and_id(name, taken)
+            normalized, hat_id = new_hat_name_and_id(name, hats_with_builtins(self._hats))
             row = HatRow(
                 id=hat_id,
                 name=normalized,

@@ -164,8 +164,7 @@ class SqlHatStore:
         return hats_with_builtins(added)
 
     def add_hat(self, name: str, photo_id: str, added_by: str | None = None) -> HatRow:
-        taken = {row.id for row in self.list_hats()}
-        normalized, hat_id = new_hat_name_and_id(name, taken)
+        normalized, hat_id = new_hat_name_and_id(name, self.list_hats())
         row = HatRow(
             id=hat_id,
             name=normalized,

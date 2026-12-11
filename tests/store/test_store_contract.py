@@ -206,6 +206,10 @@ def test_refuses_a_name_whose_id_a_hat_already_has(store: HatStore) -> None:
             store.add_hat(name, new_photo_id())
     with pytest.raises(DuplicateHat):
         store.add_hat("Crown", new_photo_id())
+    # A built-in hat's name, whose id would be free: two hats with one name
+    # would give the pages two boards with the same heading.
+    with pytest.raises(DuplicateHat):
+        store.add_hat("spiked CROWN", new_photo_id())
     assert len(store.list_hats()) == len(HAT_IDS) + 1
 
 
