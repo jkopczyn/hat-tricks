@@ -102,6 +102,16 @@ class TestBalance:
         assert all(len(set(shift.hats)) == 4 for shift in schedule)
 
     @pytest.mark.parametrize("seed", SEEDS)
+    @pytest.mark.parametrize("shifts", [2, 3, 7, 13])
+    def test_stays_balanced_with_one_hat_short_of_all_of_them(self, seed, shifts):
+        # Five hats of six leaves one off each shift, which is the tightest
+        # case the counts still have to come out even for.
+        schedule = generated(hours=shifts, hats_per_shift=len(HAT_IDS) - 1, seed=seed)
+        tally = counts(schedule)
+        assert sum(tally.values()) == shifts * (len(HAT_IDS) - 1)
+        assert max(tally.values()) - min(tally.values()) <= 1
+
+    @pytest.mark.parametrize("seed", SEEDS)
     def test_puts_every_hat_on_every_shift_when_asked_for_all_of_them(self, seed):
         schedule = generated(hours=4, hats_per_shift=len(HAT_IDS), seed=seed)
         assert all(set(shift.hats) == set(HAT_IDS) for shift in schedule)

@@ -372,8 +372,11 @@ def _one_pattern(
 ) -> list[tuple[HatId, ...]] | None:
     """One attempt at a pattern with these counts, or None when it ran out.
 
-    Each shift takes the hats with the most shifts left, so a hat that has to
-    be on every remaining shift always is, and ties are broken at random.
+    A hat with as many shifts left as there are shifts left has to be on this
+    one, so it is taken first; the rest of the shift is filled from the hats
+    with the most shifts left that were not on the shift before, ties broken at
+    random. Without allow_repeats the attempt gives up rather than put a hat on
+    two shifts in a row.
     """
     remaining = dict(counts)
     previous: tuple[HatId, ...] = ()
@@ -383,18 +386,30 @@ def _one_pattern(
         order = list(hats)
         rng.shuffle(order)
         order.sort(key=lambda hat: -remaining[hat])
-        picked = [hat for hat in order if remaining[hat] > 0 and hat not in previous][:per_shift]
+
+        picked = [hat for hat in order if remaining[hat] == left]
+        if not allow_repeats and any(hat in previous for hat in picked):
+            return None
+        if len(picked) > per_shift:  # pragma: no cover - the counts always add up
+            return None
+        for hat in order:
+            if len(picked) == per_shift:
+                break
+            if remaining[hat] > 0 and hat not in picked and hat not in previous:
+                picked.append(hat)
         if len(picked) < per_shift:
             if not allow_repeats:
                 return None
-            spare = [hat for hat in order if remaining[hat] > 0 and hat not in picked]
-            picked += spare[: per_shift - len(picked)]
-        if len(picked) < per_shift:
+            for hat in order:
+                if len(picked) == per_shift:
+                    break
+                if remaining[hat] > 0 and hat not in picked:
+                    picked.append(hat)
+        if len(picked) < per_shift:  # pragma: no cover - the counts always add up
             return None
+
         for hat in picked:
             remaining[hat] -= 1
-        if any(count > left - 1 for count in remaining.values()):
-            return None
         previous = tuple(picked)
         pattern.append(previous)
     return pattern
