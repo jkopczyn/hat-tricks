@@ -131,8 +131,10 @@ def test_shows_the_longest_holds_under_an_on_shift_leaderboard(client, store, sc
 
 
 def test_shows_record_holders_for_the_hats_that_are_not_on_shift(client, store, schedule):
-    add_steal(store, "crown", "Ada", pacific("2020-01-01T09:00:00"))
-    add_steal(store, "crown", "Bo", pacific("2020-01-01T10:10:00"))
+    # Ada takes the crown off Bo before the 10:00 change, so Bo's hold covers
+    # no shift change and the issue #3 bonus leaves Ada the only record holder.
+    add_steal(store, "crown", "Bo", pacific("2020-01-01T09:00:00"))
+    add_steal(store, "crown", "Ada", pacific("2020-01-01T09:30:00"))
 
     records = section(page(client), "record-holders")
 

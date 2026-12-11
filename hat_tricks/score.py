@@ -1,4 +1,5 @@
-"""Scoring: theft points plus one point per shift change the thief held through.
+"""Scoring: theft points, points per shift change held through, and a bonus for
+ending someone else's hold.
 
 Track A owns the types and constants here. The function bodies are Track B's.
 """
@@ -91,6 +92,16 @@ def _holding_points(changes: int) -> int:
     return changes * changes
 
 
+def streak_break_points(changes: int) -> int:
+    """Points for ending a hold that lasted this many shift changes.
+
+    One point for the first shift change of the broken hold, two more for the
+    second, three more for the third: 1, 3, 6, 10, 15. A hold of no shift
+    changes pays nothing.
+    """
+    return changes * (changes + 1) // 2
+
+
 def _sorted_steals_up_to(steals: Sequence[Steal], hat_id: HatId, now: datetime) -> list[Steal]:
     matching = [s for s in steals if s.hat_id == hat_id and s.stolen_at <= now]
     return sorted(matching, key=lambda s: s.stolen_at)
@@ -126,7 +137,8 @@ def score_hats(
     grace: timedelta = DEFAULT_GRACE,
     claims: Sequence[MidSelfieScore] = (),
 ) -> HatScores:
-    """Theft points plus one point per shift change the thief held through.
+    """Theft points, points per shift change held through, and a streak-break
+    bonus for the hold each steal ended.
 
     A mid-selfie claim that counts adds MID_SELFIE_POINTS and no steal, to the
     overall board and to that hat's board.
@@ -143,6 +155,9 @@ def score_hats(
         starts = _effective_starts(hat_steals, changes, grace)
         book = _TallyBook()
 
+        # The shift changes each steal held through, in order, so a steal can
+        # pay its thief for the hold it broke.
+        held_changes: list[int] = []
         for index, steal in enumerate(hat_steals):
             is_last = index == len(hat_steals) - 1
             held = len(
@@ -155,6 +170,9 @@ def score_hats(
                 )
             )
             points = THEFT_POINTS + _holding_points(held)
+            if index > 0:
+                points += streak_break_points(held_changes[index - 1])
+            held_changes.append(held)
             book.add(steal.user_id, 1, points)
             overall.add(steal.user_id, 1, points)
 

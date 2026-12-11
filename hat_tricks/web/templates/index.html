@@ -66,7 +66,7 @@
       {{ ui.leaderboard("Overall", view.overall) }}
       {% for board in view.per_hat %}{{ ui.leaderboard(board.name, board.rows, board.holds) }}{% endfor %}
     </div>
-    <p class="note">5 points per theft, plus points for every shift change you hold a hat through: 1, then 3, then 5, and so on.</p>
+    <p class="note">5 points per theft, plus points for every shift change you hold a hat through: 1, then 3, then 5, and so on. Taking a hat also pays for the hold you ended: 1 point for the first shift of the broken hold, 2 more for the second, 3 more for the third.</p>
   </section>
 
   <section class="section" id="recent-steals">
