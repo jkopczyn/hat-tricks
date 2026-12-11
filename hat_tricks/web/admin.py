@@ -5,8 +5,9 @@ page; a POST without it writes nothing and says so.
 """
 
 import re
+import secrets
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import wraps
 from typing import Any
@@ -29,9 +30,11 @@ from hat_tricks.schedule import (
     Schedule,
     ScheduleDraft,
     ScheduleParseError,
+    ShiftPlanError,
     add_shift,
     draft_from_schedule,
     draft_to_json,
+    generate_shifts,
     is_off_shift,
     parse_schedule,
 )
@@ -72,6 +75,11 @@ SCHEDULE_UNREADABLE_STORED = (
 )
 SCHEDULE_FROM_ENV = "The schedule is set by HAT_TRICKS_SCHEDULE and can't be edited here."
 
+GENERATE_BAD_TIME = "The first shift's start and the last shift's end each need a date and time."
+GENERATE_NOT_A_NUMBER = (
+    "The shift length, the hats per shift and the null shifts each need a whole number."
+)
+
 # A little slack for a phone whose clock runs ahead of the server's.
 FUTURE_SLACK = timedelta(seconds=60)
 STEAL_ID_PATTERN = re.compile(r"[0-9a-f-]{36}", re.IGNORECASE)
@@ -103,6 +111,21 @@ class EditorRow:
     start: str
     hats: tuple[str, ...]
     no_hats: bool
+
+
+@dataclass(frozen=True)
+class Generator:
+    """The "Generate shifts" form, as the admin left it.
+
+    The values are kept as strings so a refusal can give back what was typed.
+    """
+
+    start: str = ""
+    end: str = ""
+    minutes: str = "60"
+    hats_per_shift: str = "2"
+    null_shifts: str = "0"
+    error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -259,17 +282,25 @@ def _read_only_shifts(schedule: Schedule) -> list[ReadOnlyShift]:
     ]
 
 
+def _stored_generator(editor: Editor) -> Generator:
+    """The generator form's defaults: the window the editor is showing."""
+    return Generator(start=editor.rows[0].start if editor.rows else "", end=editor.end)
+
+
 def _admin_page(
     *,
     entered: Entered | None = None,
     record_error: str | None = None,
     editor: Editor | None = None,
+    generator: Generator | None = None,
     status: int = 200,
 ) -> Response:
     hat_tricks = ext()
     log = hat_tricks.store.list_steal_log()
     if editor is None:
         editor = _stored_editor()
+    if generator is None:
+        generator = _stored_generator(editor)
     html = render_template(
         "admin/index.html",
         choices=_hat_choices(hat_tricks.clock()),
@@ -280,6 +311,7 @@ def _admin_page(
         log=_log_entries(log),
         steal_count=len(log),
         editor=editor,
+        generator=generator,
         hats=HATS,
         read_only_shifts=_read_only_shifts(_stored_schedule()[0]) if editor.read_only else [],
         env_note=SCHEDULE_FROM_ENV,
@@ -484,3 +516,70 @@ def save_schedule() -> Response:
 
 def _draft_rows(rows: tuple[EditorRow, ...]) -> tuple[DraftRow, ...]:
     return tuple(DraftRow(start=row.start, hats=row.hats) for row in rows)
+
+
+def _sentence(message: str) -> str:
+    """A generator refusal as the page shows it."""
+    return message[:1].upper() + message[1:] + "."
+
+
+@bp.post("/admin/schedule/generate")
+@require_admin
+def generate_schedule() -> Response:
+    """Fill the editor with a generated pattern. Nothing is saved here.
+
+    The seed is new on every request, so pressing the button again gives
+    another pattern for the same numbers.
+    """
+    typed = Generator(
+        start=request.form.get("gen-start", "").strip(),
+        end=request.form.get("gen-end", "").strip(),
+        minutes=request.form.get("gen-minutes", "").strip(),
+        hats_per_shift=request.form.get("gen-hats-per-shift", "").strip(),
+        null_shifts=request.form.get("gen-null-shifts", "").strip(),
+    )
+
+    def refused(message: str) -> Response:
+        return _admin_page(generator=replace(typed, error=message), status=400)
+
+    try:
+        version = int(request.form.get("version", "").strip())
+    except ValueError:
+        return refused(SCHEDULE_UNREADABLE_FORM)
+    if ext().settings.schedule_override is not None:
+        return refused(SCHEDULE_FROM_ENV)
+
+    start = from_pacific_wall(typed.start)
+    end = from_pacific_wall(typed.end)
+    if start is None or end is None:
+        return refused(GENERATE_BAD_TIME)
+    try:
+        minutes = int(typed.minutes)
+        hats_per_shift = int(typed.hats_per_shift)
+        null_shifts = int(typed.null_shifts)
+    except ValueError:
+        return refused(GENERATE_NOT_A_NUMBER)
+
+    try:
+        schedule = generate_shifts(
+            start=start,
+            end=end,
+            shift_minutes=minutes,
+            hats_per_shift=hats_per_shift,
+            null_shifts=null_shifts,
+            seed=secrets.randbelow(2**32),
+        )
+    except ShiftPlanError as error:
+        return refused(_sentence(str(error)))
+
+    draft = draft_from_schedule(schedule)
+    editor = Editor(
+        rows=tuple(
+            EditorRow(start=row.start, hats=tuple(row.hats), no_hats=not row.hats)
+            for row in draft.rows
+        ),
+        end=draft.end,
+        version=version,
+        unreadable=_stored_schedule()[2],
+    )
+    return _admin_page(editor=editor, generator=typed)
