@@ -5,16 +5,31 @@ Track A owns the types and constants here. The function bodies are Track B's.
 
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from random import Random
 from typing import Literal
 
-from hat_tricks.hats import HatId, is_hat_id
+from hat_tricks.hats import HAT_IDS, HatId, is_hat_id
 from hat_tricks.timeutil import from_pacific_wall, to_iso, to_pacific_wall
 
 
 class ScheduleParseError(ValueError):
     pass
+
+
+class ShiftPlanError(ValueError):
+    """A request generate_shifts cannot meet."""
+
+
+# The editor renders one card per shift and posts them all back, so a very
+# long window is refused rather than turned into a page nobody can use.
+MAX_GENERATED_SHIFTS = 200
+
+# How many random orderings to try before accepting a pattern that repeats a
+# hat on consecutive shifts. Only reached when the counts leave no choice.
+_PATTERN_ATTEMPTS = 40
 
 
 @dataclass(frozen=True)
@@ -318,3 +333,156 @@ def shift_changes_between(
         return after_start and before_end
 
     return sorted(instant for instant in instants if within(instant))
+
+
+def _shift_bounds(
+    start: datetime, end: datetime, length: timedelta
+) -> list[tuple[datetime, datetime]]:
+    """The shift boundaries covering [start, end), the last one possibly shorter."""
+    bounds: list[tuple[datetime, datetime]] = []
+    at = start
+    while at < end:
+        bounds.append((at, min(at + length, end)))
+        at += length
+    return bounds
+
+
+def _hat_counts(
+    hats: tuple[HatId, ...], shifts: int, per_shift: int, rng: Random
+) -> dict[HatId, int]:
+    """How many shifts each hat is on. The counts differ by at most one.
+
+    Which hats get the extra shift is random, so the pattern is not biased
+    toward the hats that come first in the list.
+    """
+    base, extra = divmod(shifts * per_shift, len(hats))
+    order = list(hats)
+    rng.shuffle(order)
+    return {hat: base + (1 if index < extra else 0) for index, hat in enumerate(order)}
+
+
+def _one_pattern(
+    hats: tuple[HatId, ...],
+    counts: dict[HatId, int],
+    shifts: int,
+    per_shift: int,
+    rng: Random,
+    *,
+    allow_repeats: bool,
+) -> list[tuple[HatId, ...]] | None:
+    """One attempt at a pattern with these counts, or None when it ran out.
+
+    Each shift takes the hats with the most shifts left, so a hat that has to
+    be on every remaining shift always is, and ties are broken at random.
+    """
+    remaining = dict(counts)
+    previous: tuple[HatId, ...] = ()
+    pattern: list[tuple[HatId, ...]] = []
+    for index in range(shifts):
+        left = shifts - index
+        order = list(hats)
+        rng.shuffle(order)
+        order.sort(key=lambda hat: -remaining[hat])
+        picked = [hat for hat in order if remaining[hat] > 0 and hat not in previous][:per_shift]
+        if len(picked) < per_shift:
+            if not allow_repeats:
+                return None
+            spare = [hat for hat in order if remaining[hat] > 0 and hat not in picked]
+            picked += spare[: per_shift - len(picked)]
+        if len(picked) < per_shift:
+            return None
+        for hat in picked:
+            remaining[hat] -= 1
+        if any(count > left - 1 for count in remaining.values()):
+            return None
+        previous = tuple(picked)
+        pattern.append(previous)
+    return pattern
+
+
+def _balanced_assignment(
+    hats: tuple[HatId, ...], shifts: int, per_shift: int, seed: int
+) -> list[tuple[HatId, ...]]:
+    """The hats of each shift that has hats, in order.
+
+    Repeats on consecutive shifts are only accepted after every attempt at a
+    pattern without them has failed, which happens when twice the hats per
+    shift is more than the number of hats.
+    """
+    for attempt in range(_PATTERN_ATTEMPTS):
+        rng = Random(f"{seed}-{attempt}")
+        counts = _hat_counts(hats, shifts, per_shift, rng)
+        pattern = _one_pattern(hats, counts, shifts, per_shift, rng, allow_repeats=False)
+        if pattern is not None:
+            return pattern
+    rng = Random(f"{seed}-repeats")
+    counts = _hat_counts(hats, shifts, per_shift, rng)
+    pattern = _one_pattern(hats, counts, shifts, per_shift, rng, allow_repeats=True)
+    if pattern is None:  # pragma: no cover - the counts always add up
+        raise ShiftPlanError("no shift pattern fits those numbers")
+    return pattern
+
+
+def generate_shifts(
+    *,
+    start: datetime,
+    end: datetime,
+    shift_minutes: int,
+    hats_per_shift: int,
+    null_shifts: int,
+    seed: int,
+    hats: Sequence[HatId] = HAT_IDS,
+) -> Schedule:
+    """A random but balanced shift pattern for one window, from a seed.
+
+    The window is split into shifts of `shift_minutes`, the last one shorter
+    when the window does not divide evenly. Every hat appears a number of times
+    within one of every other hat, and no hat is on two shifts in a row unless
+    `hats_per_shift` is large enough that some hat has to be. `null_shifts`
+    shifts get no hats at all, at random positions other than the first.
+
+    The same seed always gives the same pattern. Impossible requests raise
+    ShiftPlanError.
+    """
+    if not hats:
+        raise ShiftPlanError("there are no hats to put on shift")
+    if not 0 <= hats_per_shift <= len(hats):
+        raise ShiftPlanError(f"hats per shift must be between 0 and {len(hats)}")
+    if shift_minutes < 1:
+        raise ShiftPlanError("the shift length must be at least one minute")
+    if end <= start:
+        raise ShiftPlanError("the last shift has to end after the first one starts")
+    length = timedelta(minutes=shift_minutes)
+    if end - start < length:
+        raise ShiftPlanError("the window is shorter than one shift")
+
+    bounds = _shift_bounds(start, end, length)
+    total = len(bounds)
+    if total > MAX_GENERATED_SHIFTS:
+        raise ShiftPlanError(
+            f"that window is {total} shifts long; "
+            f"the most that can be generated at once is {MAX_GENERATED_SHIFTS}"
+        )
+    if null_shifts < 0:
+        raise ShiftPlanError("the number of null shifts cannot be negative")
+    if null_shifts > total - 1:
+        raise ShiftPlanError(
+            f"{total} shifts have room for at most {total - 1} null shifts, "
+            "because the first shift is never null"
+        )
+
+    filled = total - null_shifts
+    assignment = _balanced_assignment(tuple(hats), filled, hats_per_shift, seed)
+    null_at = set(
+        Random(f"{seed}-nulls").sample(range(1, total), null_shifts) if null_shifts else ()
+    )
+
+    rows = iter(assignment)
+    return tuple(
+        Shift(
+            start=shift_start,
+            end=shift_end,
+            hats=() if index in null_at else next(rows),
+        )
+        for index, (shift_start, shift_end) in enumerate(bounds)
+    )
