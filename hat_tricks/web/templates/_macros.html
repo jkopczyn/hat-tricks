@@ -42,7 +42,7 @@
   </div>
 {% endmacro %}
 
-{% macro leaderboard(title, rows) %}
+{% macro leaderboard(title, rows, holds=()) %}
   <div class="board">
     <h3 class="board-title">{{ title }}</h3>
     {% if rows %}
@@ -69,5 +69,35 @@
     {% else %}
       <p class="muted small">No steals yet.</p>
     {% endif %}
+    {% if holds %}
+      <h4 class="holds-title">Longest holds</h4>
+      <ul class="holds">
+        {% for hold in holds %}
+          <li class="hold">
+            <span class="hold-name">{{ hold.name }}</span>
+            <span class="hold-length">{{ hold.length_label }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
   </div>
+{% endmacro %}
+
+{# One row per hat that is not on shift, with that hat's best score. #}
+{% macro records(rows) %}
+  <h2 class="section-title">Record holders</h2>
+  <p class="muted small records-intro">The best score on each hat that is not on shift now.</p>
+  <ul class="records">
+    {% for record in rows %}
+      <li class="record">
+        <span class="record-hat">{{ record.name }}</span>
+        {% if record.rows %}
+          <span class="record-names">{{ record.rows | map(attribute="name") | join(", ") }}</span>
+          <span class="record-points">{{ record.rows[0].points }} points</span>
+        {% else %}
+          <span class="record-names muted">no steals yet</span>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
 {% endmacro %}
