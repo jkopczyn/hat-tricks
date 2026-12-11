@@ -16,24 +16,32 @@ from pathlib import Path
 from sqlalchemy import create_engine, delete, event, insert, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import IntegrityError
 
-from hat_tricks.hats import is_hat_id
+from hat_tricks.hats import HAT_ID_MAX
 from hat_tricks.score import Steal
 from hat_tricks.store.schema import (
     SCHEDULE_ROW_ID,
+    hat_bonuses,
     hat_schedule,
     hat_steals,
+    hats,
     metadata,
     person,
 )
 from hat_tricks.store.types import (
     NAME_MAX,
+    BonusRow,
+    DuplicateHat,
+    HatRow,
     LoadedSteals,
     Person,
     StealLogRow,
     StoredSchedule,
+    hats_with_builtins,
     name_key,
+    new_hat_name_and_id,
     normalize_name,
     public_name,
 )
@@ -101,12 +109,62 @@ def create_postgres_engine(url: str) -> Engine:
     )
 
 
+OLD_HAT_ID_CHECK = "hat_steals_hat_id_known"
+
+
+def _widen_hat_steals(connection: Connection) -> None:
+    """Take the built-in hat ids out of the hat_steals definition.
+
+    A database an earlier version of this app created has a check constraint
+    on hat_id listing the six built-in hats, and a hat_id only 16 characters
+    wide. Either one would refuse a steal of a hat an admin added. create_all
+    leaves a table that already exists alone, so the change is made here.
+    """
+    if connection.dialect.name == "postgresql":
+        connection.execute(
+            text(f"ALTER TABLE hat_steals DROP CONSTRAINT IF EXISTS {OLD_HAT_ID_CHECK}")
+        )
+        width = connection.execute(
+            text(
+                "SELECT character_maximum_length FROM information_schema.columns "
+                "WHERE table_name = 'hat_steals' AND column_name = 'hat_id'"
+            )
+        ).scalar()
+        if width is not None and width < HAT_ID_MAX:
+            connection.execute(
+                text(f"ALTER TABLE hat_steals ALTER COLUMN hat_id TYPE VARCHAR({HAT_ID_MAX})")
+            )
+        return
+
+    # SQLite cannot drop a check constraint, so the table is rebuilt. Its
+    # declared widths are not enforced, so only the constraint matters.
+    definition = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'hat_steals'")
+    ).scalar()
+    if definition is None or OLD_HAT_ID_CHECK not in definition:
+        return
+    columns = ", ".join(column.name for column in hat_steals.columns)
+    # The rename would carry the index over to the old table under the name
+    # the new one needs.
+    connection.execute(text("DROP INDEX IF EXISTS hat_steals_hat_stolen_at_idx"))
+    connection.execute(text("ALTER TABLE hat_steals RENAME TO hat_steals_old"))
+    hat_steals.create(connection)
+    connection.execute(
+        text(f"INSERT INTO hat_steals ({columns}) SELECT {columns} FROM hat_steals_old")
+    )
+    connection.execute(text("DROP TABLE hat_steals_old"))
+
+
 def create_schema(engine: Engine) -> None:
-    """Create the tables if they are missing."""
+    """Create the tables if they are missing, and upgrade hat_steals if it is
+    one an earlier version of the app created."""
     with writing(engine).begin() as connection:
         if connection.dialect.name == "postgresql":
             connection.execute(text(f"SELECT pg_advisory_xact_lock({CREATE_SCHEMA_LOCK})"))
+        has_steals = engine.dialect.has_table(connection, "hat_steals")
         metadata.create_all(connection)
+        if has_steals:
+            _widen_hat_steals(connection)
 
 
 class SqlHatStore:
@@ -139,6 +197,48 @@ class SqlHatStore:
             return postgres_insert
         return sqlite_insert
 
+    def list_hats(self) -> list[HatRow]:
+        query = select(
+            hats.c.id, hats.c.name, hats.c.photo_id, hats.c.added_by, hats.c.added_at
+        ).order_by(hats.c.added_at, hats.c.id)
+        with self.engine.connect() as connection:
+            added = [
+                HatRow(
+                    id=row.id,
+                    name=row.name,
+                    photo_id=row.photo_id,
+                    added_by=row.added_by,
+                    added_at=row.added_at,
+                )
+                for row in connection.execute(query)
+            ]
+        return hats_with_builtins(added)
+
+    def add_hat(self, name: str, photo_id: str, added_by: str | None = None) -> HatRow:
+        normalized, hat_id = new_hat_name_and_id(name, self.list_hats())
+        row = HatRow(
+            id=hat_id,
+            name=normalized,
+            photo_id=photo_id,
+            added_by=added_by,
+            added_at=self._created_at(),
+        )
+        try:
+            with self._write_engine.begin() as connection:
+                connection.execute(
+                    insert(hats).values(
+                        id=row.id,
+                        name=row.name,
+                        photo_id=row.photo_id,
+                        added_by=row.added_by,
+                        added_at=row.added_at,
+                    )
+                )
+        except IntegrityError as error:
+            # Another writer took the id between the check above and here.
+            raise DuplicateHat(f"a hat already has the id {hat_id!r}") from error
+        return row
+
     def load_steals(self) -> LoadedSteals:
         query = (
             select(
@@ -154,10 +254,6 @@ class SqlHatStore:
         names: dict[str, str] = {}
         with self.engine.connect() as connection:
             for row in connection.execute(query):
-                if not is_hat_id(row.hat_id):
-                    # The check constraint makes this unreachable; it narrows
-                    # the type rather than filtering anything out.
-                    continue
                 steals.append(
                     Steal(hat_id=row.hat_id, user_id=row.person_id, stolen_at=row.stolen_at)
                 )
@@ -185,8 +281,6 @@ class SqlHatStore:
         rows: list[StealLogRow] = []
         with self.engine.connect() as connection:
             for row in connection.execute(query):
-                if not is_hat_id(row.hat_id):
-                    continue
                 rows.append(
                     StealLogRow(
                         id=row.id,
@@ -268,8 +362,6 @@ class SqlHatStore:
             if row is None:
                 return None
             connection.execute(delete(hat_steals).where(hat_steals.c.id == steal_id))
-        if not is_hat_id(row.hat_id):
-            return None
         return StealLogRow(
             id=row.id,
             hat_id=row.hat_id,
@@ -279,6 +371,80 @@ class SqlHatStore:
             recorded_by=row.recorded_by,
             photo_id=row.photo_id,
         )
+
+    def _bonus_query(self):  # type: ignore[no-untyped-def]
+        return (
+            select(
+                hat_bonuses.c.id,
+                hat_bonuses.c.person_id,
+                person.c.name,
+                hat_bonuses.c.points,
+                hat_bonuses.c.reason,
+                hat_bonuses.c.awarded_at,
+                hat_bonuses.c.recorded_by,
+            )
+            .join(person, person.c.id == hat_bonuses.c.person_id)
+            .order_by(
+                hat_bonuses.c.awarded_at.desc(),
+                hat_bonuses.c.created_at.desc(),
+                hat_bonuses.c.id.desc(),
+            )
+        )
+
+    @staticmethod
+    def _bonus_row(row) -> BonusRow:  # type: ignore[no-untyped-def]
+        return BonusRow(
+            id=row.id,
+            person_id=row.person_id,
+            person=row.name,
+            points=row.points,
+            reason=row.reason,
+            awarded_at=row.awarded_at,
+            recorded_by=row.recorded_by,
+        )
+
+    def list_bonuses(self) -> list[BonusRow]:
+        with self.engine.connect() as connection:
+            return [self._bonus_row(row) for row in connection.execute(self._bonus_query())]
+
+    def record_bonus(
+        self,
+        person_id: str,
+        points: int,
+        reason: str,
+        awarded_at: datetime,
+        recorded_by: str | None = None,
+    ) -> str:
+        if awarded_at.tzinfo is None:
+            raise ValueError("awarded_at must be timezone-aware")
+        bonus_id = str(uuid.uuid4())
+        statement = insert(hat_bonuses).values(
+            id=bonus_id,
+            person_id=person_id,
+            points=points,
+            reason=reason,
+            awarded_at=awarded_at,
+            recorded_by=recorded_by,
+            created_at=self._created_at(),
+        )
+        with self._write_engine.begin() as connection:
+            found = connection.execute(
+                select(person.c.id).where(person.c.id == person_id)
+            ).one_or_none()
+            if found is None:
+                raise ValueError(f"no person with id {person_id!r}")
+            connection.execute(statement)
+        return bonus_id
+
+    def delete_bonus(self, bonus_id: str) -> BonusRow | None:
+        with self._write_engine.begin() as connection:
+            row = connection.execute(
+                self._bonus_query().where(hat_bonuses.c.id == bonus_id)
+            ).one_or_none()
+            if row is None:
+                return None
+            connection.execute(delete(hat_bonuses).where(hat_bonuses.c.id == bonus_id))
+        return self._bonus_row(row)
 
     def load_schedule(self) -> StoredSchedule:
         if self._schedule_override is not None:

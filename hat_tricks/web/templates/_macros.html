@@ -26,9 +26,13 @@
 {% endmacro %}
 
 {% macro hat_card(hat) %}
+  {# A hat added mid-game has one uploaded photo as both its art and its photo,
+     so its card shows that photo once. #}
   <div class="hat-card">
-    <div class="hat-card-images">
-      <img src="{{ hat.art }}" alt="" class="hat-card-art" />
+    <div class="hat-card-images {% if hat.art == hat.photo %}hat-card-images-one{% endif %}">
+      {% if hat.art != hat.photo %}
+        <img src="{{ hat.art }}" alt="" class="hat-card-art" />
+      {% endif %}
       <img src="{{ hat.photo }}" alt="{{ hat.name }}" class="hat-card-photo" />
     </div>
     <h3 class="hat-card-name">{{ hat.name }}</h3>

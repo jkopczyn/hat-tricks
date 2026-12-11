@@ -51,6 +51,58 @@
   </section>
 
   <section class="admin-section">
+    <h2 class="admin-section-title">Add a hat</h2>
+    <form class="card record-form" method="post" action="/admin/hats" enctype="multipart/form-data">
+      <div class="form-row">
+        <label class="field-label" for="hat-name">Hat</label>
+        <input
+          class="field"
+          id="hat-name"
+          name="name"
+          type="text"
+          value="{{ added_hat.name }}"
+          maxlength="{{ hat_name_max }}"
+          autocomplete="off"
+          required
+        />
+      </div>
+
+      <div class="form-row">
+        <label class="field-label" for="hat-photo">Photo of the hat</label>
+        <input
+          class="field"
+          id="hat-photo"
+          name="photo"
+          type="file"
+          accept="image/*"
+          required
+        />
+        <p class="muted small">The photo is the hat's card art as well as its photo.</p>
+      </div>
+
+      <div class="form-row">
+        <label class="field-label" for="hat-added-by">Added by, for the points</label>
+        <input
+          class="field"
+          id="hat-added-by"
+          name="added_by"
+          type="text"
+          value="{{ added_hat.added_by }}"
+          list="known-people"
+          maxlength="{{ name_max }}"
+          autocomplete="off"
+          placeholder="Nobody"
+        />
+      </div>
+
+      <button class="button" type="submit">Add hat</button>
+      {% if hat_error %}
+        <p class="error" role="alert">{{ hat_error }}</p>
+      {% endif %}
+    </form>
+  </section>
+
+  <section class="admin-section">
     <h2 class="admin-section-title">Steals ({{ steal_count }})</h2>
     {% if log %}
       <ul class="log card">
@@ -80,6 +132,32 @@
       </ul>
     {% else %}
       <p class="muted small">No steals recorded yet.</p>
+    {% endif %}
+  </section>
+
+  <section class="admin-section">
+    <h2 class="admin-section-title">Bonuses ({{ bonus_count }})</h2>
+    {% if bonuses %}
+      <ul class="log card">
+        {% for entry in bonuses %}
+          <li class="log-row">
+            <div class="log-text">
+              <p class="log-thief">{{ entry.person }}</p>
+              <p class="log-meta">
+                {{ entry.points }} points &middot; {{ entry.reason }} &middot; {{ entry.at_label }}{% if entry.recorded_by %} &middot; by {{ entry.recorded_by }}{% endif %}
+              </p>
+            </div>
+            <details class="log-delete">
+              <summary class="button-small">Delete</summary>
+              <form method="post" action="/admin/bonuses/{{ entry.id }}/delete">
+                <button class="button-small" type="submit">Yes, delete</button>
+              </form>
+            </details>
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted small">No bonuses awarded yet.</p>
     {% endif %}
   </section>
 

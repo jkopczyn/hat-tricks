@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from hat_tricks.hats import HatId, is_hat_id
+from hat_tricks.hats import BUILTIN_CATALOG, HatCatalog, HatId
 from hat_tricks.timeutil import from_pacific_wall, to_iso, to_pacific_wall
 
 
@@ -21,7 +21,7 @@ class ScheduleParseError(ValueError):
 class Shift:
     start: datetime
     end: datetime
-    hats: tuple[HatId, ...]  # 0 to 6 ids
+    hats: tuple[HatId, ...]  # the ids of the hats on shift, in any number
 
 
 Schedule = tuple[Shift, ...]
@@ -118,13 +118,13 @@ def _parse_instant(value: object, field: str, prefix: str) -> datetime:
     return wall - offset
 
 
-def _parse_hats(value: object, prefix: str) -> tuple[HatId, ...]:
-    """The hat ids of one shift. Zero to six, with no duplicates."""
+def _parse_hats(value: object, prefix: str, catalog: HatCatalog) -> tuple[HatId, ...]:
+    """The hat ids of one shift: any of the catalog's, with no duplicates."""
     if not isinstance(value, list):
         raise ScheduleParseError(f"{prefix}hats must be an array")
     hats: list[HatId] = []
     for entry in value:
-        if not is_hat_id(entry):
+        if not catalog.is_id(entry):
             named = json.dumps(entry, separators=(",", ":"), ensure_ascii=False)
             raise ScheduleParseError(f"{prefix}unknown hat id: {named}")
         if entry in hats:
@@ -133,8 +133,11 @@ def _parse_hats(value: object, prefix: str) -> tuple[HatId, ...]:
     return tuple(hats)
 
 
-def parse_schedule(raw: str | None) -> Schedule:
+def parse_schedule(raw: str | None, catalog: HatCatalog = BUILTIN_CATALOG) -> Schedule:
     """The schedule a JSON value names. None, blank and "[]" are all empty.
+
+    A hat id the catalog does not have is invalid, so a schedule is parsed
+    with the catalog that was in play when it was saved or later.
 
     Anything invalid raises ScheduleParseError.
     """
@@ -157,7 +160,7 @@ def parse_schedule(raw: str | None) -> Schedule:
         end = _parse_instant(entry.get("end"), "end", prefix)
         if end <= start:
             raise ScheduleParseError(f"{prefix}end must be after start")
-        hats = _parse_hats(entry.get("hats"), prefix)
+        hats = _parse_hats(entry.get("hats"), prefix, catalog)
         if shifts and shifts[-1].end != start:
             raise ScheduleParseError(
                 f"{prefix}must start when the previous shift ends (shifts are contiguous)"
@@ -237,7 +240,7 @@ def draft_from_schedule(schedule: Schedule) -> ScheduleDraft:
     )
 
 
-def draft_to_json(draft: ScheduleDraft) -> str:
+def draft_to_json(draft: ScheduleDraft, catalog: HatCatalog = BUILTIN_CATALOG) -> str:
     """The JSON to store for a draft. Rows may be in any order.
 
     Every shift ends when the next one starts, so the editor cannot produce a
@@ -272,7 +275,7 @@ def draft_to_json(draft: ScheduleDraft) -> str:
         for index, (start, hats) in enumerate(rows)
     ]
     json_text = json.dumps(shifts, separators=(",", ":"))
-    parse_schedule(json_text)
+    parse_schedule(json_text, catalog)
     return json_text
 
 

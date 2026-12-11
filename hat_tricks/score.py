@@ -1,4 +1,5 @@
-"""Scoring: theft points plus one point per shift change the thief held through.
+"""Scoring: theft points plus one point per shift change the thief held through,
+plus any bonus points awarded outside those rules.
 
 Track A owns the types and constants here. The function bodies are Track B's.
 """
@@ -19,6 +20,15 @@ class Steal:
 
 
 @dataclass(frozen=True)
+class Bonus:
+    """Points awarded outside the scoring rules, such as for adding a hat."""
+
+    user_id: str  # person id
+    points: int
+    awarded_at: datetime
+
+
+@dataclass(frozen=True)
 class Tally:
     user_id: str
     steals: int
@@ -28,7 +38,7 @@ class Tally:
 @dataclass(frozen=True)
 class HatScores:
     overall: list[Tally]  # in first-seen order
-    by_hat: dict[HatId, list[Tally]]  # one key per hat in HAT_IDS
+    by_hat: dict[HatId, list[Tally]]  # one key per hat id score_hats was given
 
 
 @dataclass(frozen=True)
@@ -41,6 +51,8 @@ class LeaderRow:
 
 
 THEFT_POINTS = 5
+# The bonus for adding a hat to the game, which is worth one theft.
+ADD_HAT_POINTS = 5
 DEFAULT_GRACE = timedelta(seconds=60)
 
 
@@ -102,8 +114,18 @@ def score_hats(
     now: datetime,
     *,
     grace: timedelta = DEFAULT_GRACE,
+    hat_ids: Sequence[HatId] = HAT_IDS,
+    bonuses: Sequence[Bonus] = (),
 ) -> HatScores:
-    """Theft points plus one point per shift change the thief held through."""
+    """Theft points plus one point per shift change the thief held through.
+
+    hat_ids names the hats to score, which is every hat in play: the six
+    built-in ones unless the caller passes a longer list.
+
+    A bonus awarded at or before now adds its points to the overall table and
+    counts as no steal. Bonuses belong to no hat, so they change no per-hat
+    table.
+    """
     changes = shift_changes_between(
         schedule, _EARLIEST, now, from_bound="closed", to_bound="closed"
     )
@@ -111,7 +133,7 @@ def score_hats(
     overall = _TallyBook()
     by_hat: dict[HatId, list[Tally]] = {}
 
-    for hat_id in HAT_IDS:
+    for hat_id in hat_ids:
         hat_steals = _sorted_steals_up_to(steals, hat_id, now)
         starts = _effective_starts(hat_steals, changes, grace)
         book = _TallyBook()
@@ -132,6 +154,10 @@ def score_hats(
             overall.add(steal.user_id, 1, points)
 
         by_hat[hat_id] = book.list()
+
+    for bonus in bonuses:
+        if bonus.awarded_at <= now:
+            overall.add(bonus.user_id, 0, bonus.points)
 
     return HatScores(overall=overall.list(), by_hat=by_hat)
 

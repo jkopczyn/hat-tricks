@@ -8,15 +8,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from flask import current_app
+from flask import current_app, g
 
-from hat_tricks.hats import HatId
+from hat_tricks.hats import BUILTIN_CATALOG, HatCatalog, HatId
 from hat_tricks.photos.types import PhotoStore
 from hat_tricks.schedule import Schedule, parse_schedule, stealable_hats
-from hat_tricks.store.types import HatStore
+from hat_tricks.store.types import HatStore, catalog_from
 from hat_tricks.web.config import Settings
 
 EXTENSION_KEY = "hat_tricks"
+CATALOG_KEY = "hat_tricks_catalog"
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,23 @@ class HatTricks:
 
 def ext() -> HatTricks:
     return current_app.extensions[EXTENSION_KEY]
+
+
+def hat_catalog() -> HatCatalog:
+    """The hats in play, read from the store once per request.
+
+    A store that is down leaves the six built-in hats, which is the list the
+    app shipped with. The failure is logged.
+    """
+    found = g.get(CATALOG_KEY)
+    if found is None:
+        try:
+            found = catalog_from(ext().store.list_hats())
+        except Exception as error:  # noqa: BLE001 - the page still has to render
+            current_app.logger.error("hats: %s", error)
+            found = BUILTIN_CATALOG
+        setattr(g, CATALOG_KEY, found)
+    return found
 
 
 def raw_schedule() -> str | None:
@@ -47,7 +65,7 @@ def current_schedule() -> Schedule:
     failure is logged.
     """
     try:
-        return parse_schedule(raw_schedule())
+        return parse_schedule(raw_schedule(), hat_catalog())
     except Exception as error:  # noqa: BLE001 - any failure means "no schedule"
         current_app.logger.error("hat_schedule: %s", error)
         return ()

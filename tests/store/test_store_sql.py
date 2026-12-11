@@ -14,9 +14,10 @@ import pytest
 from sqlalchemy import delete, insert
 from sqlalchemy.exc import IntegrityError
 
+from hat_tricks.photos.types import new_photo_id
 from hat_tricks.score import Steal
 from hat_tricks.store import open_store
-from hat_tricks.store.schema import hat_steals, person
+from hat_tricks.store.schema import hat_steals, hats, person
 from hat_tricks.store.sql import SqlHatStore, create_schema, create_sqlite_engine
 from hat_tricks.timeutil import utc_now
 
@@ -82,19 +83,38 @@ def test_reads_work_while_another_connection_holds_a_write_transaction(
     store.engine.dispose()
 
 
-def test_rejects_an_unknown_hat_id_at_the_database(tmp_path: Path) -> None:
+def test_accepts_a_steal_of_a_hat_added_after_the_schema_was_created(tmp_path: Path) -> None:
+    # Hats are rows now, so the database has no list of valid hat ids.
     store = open_sqlite_store(tmp_path / "hat-tricks.db")
     thief = store.find_or_create_person("Ada")
-    with pytest.raises(IntegrityError), store.engine.begin() as connection:
+    hat = store.add_hat("Woven sombrero", new_photo_id())
+    with store.engine.begin() as connection:
         connection.execute(
             insert(hat_steals).values(
                 id=str(uuid.uuid4()),
-                hat_id="beanie",
+                hat_id=hat.id,
                 person_id=thief.id,
                 stolen_at=AT,
                 recorded_by="admin",
                 photo_id=None,
                 created_at=utc_now(),
+            )
+        )
+    assert [row.hat_id for row in store.list_steal_log()] == [hat.id]
+    store.engine.dispose()
+
+
+def test_keeps_hat_ids_unique_at_the_database(tmp_path: Path) -> None:
+    store = open_sqlite_store(tmp_path / "hat-tricks.db")
+    store.add_hat("Woven sombrero", new_photo_id())
+    with pytest.raises(IntegrityError), store.engine.begin() as connection:
+        connection.execute(
+            insert(hats).values(
+                id="woven-sombrero",
+                name="Another sombrero",
+                photo_id=new_photo_id(),
+                added_by=None,
+                added_at=utc_now(),
             )
         )
     store.engine.dispose()

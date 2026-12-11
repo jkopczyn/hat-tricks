@@ -15,7 +15,7 @@ from tests.web.admin.conftest import (
     signed_in_client,
     text,
 )
-from tests.web.conftest import RAW_SCHEDULE, ZERO_HAT_SCHEDULE
+from tests.web.conftest import RAW_SCHEDULE, SOMBRERO_ID, ZERO_HAT_SCHEDULE
 
 SCHEDULE = "/admin/schedule"
 
@@ -223,3 +223,19 @@ class TestScheduleOverride:
         assert response.status_code == 400
         assert "couldn't be saved" in text(response)
         assert store.load_schedule().raw is None
+
+
+def test_editor_offers_a_hat_added_mid_game(admin_client, sombrero, schedule):
+    body = text(admin_client.get("/admin"))
+
+    assert checked(body, f"row-0-hats-{SOMBRERO_ID}") is False
+    assert f'value="{SOMBRERO_ID}"' in body
+
+
+def test_saves_a_shift_with_a_hat_added_mid_game(admin_client, store, sombrero):
+    rows = (editor_row("2020-01-03T14:00", (SOMBRERO_ID,)),)
+
+    response = post(admin_client, rows, end="2020-01-03T22:00")
+
+    assert response.status_code == 303
+    assert json.loads(store.load_schedule().raw)[0]["hats"] == [SOMBRERO_ID]

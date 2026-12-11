@@ -9,7 +9,7 @@ from datetime import datetime
 
 from flask import Blueprint, Response, current_app, make_response, render_template, request
 
-from hat_tricks.score import Steal
+from hat_tricks.score import Bonus, Steal
 from hat_tricks.store.types import StealLogRow, public_name
 from hat_tricks.view import (
     HatTricksView,
@@ -19,14 +19,16 @@ from hat_tricks.view import (
     preview_overrides,
 )
 from hat_tricks.web.photos import photo_response
-from hat_tricks.web.support import ext
+from hat_tricks.web.support import ext, hat_catalog
 
 bp = Blueprint("public", __name__)
 
 
 def _overrides() -> PreviewOverrides | None:
     """Preview overrides from the query string, off in production."""
-    return preview_overrides(request.args.to_dict(flat=False), ext().settings.app_env)
+    return preview_overrides(
+        request.args.to_dict(flat=False), ext().settings.app_env, catalog=hat_catalog()
+    )
 
 
 def _preview_log(steals: Sequence[Steal], names: dict[str, str]) -> list[StealLogRow]:
@@ -69,27 +71,39 @@ def index() -> Response:
     else:
         raw_schedule = hat_tricks.store.load_schedule().raw
 
+    bonuses: Sequence[Bonus] = ()
     if overrides is not None and overrides.data is not None:
         steals: Sequence[Steal] = overrides.data.steals
         names = dict(overrides.data.names)
         log = _preview_log(steals, names)
     else:
         loaded = hat_tricks.store.load_steals()
-        steals, names = loaded.steals, loaded.names
+        steals, names = loaded.steals, dict(loaded.names)
         log = hat_tricks.store.list_steal_log()
+        awarded = hat_tricks.store.list_bonuses()
+        bonuses = [
+            Bonus(user_id=row.person_id, points=row.points, awarded_at=row.awarded_at)
+            for row in awarded
+        ]
+        # Someone whose only points are a bonus has no steal to take a name from.
+        for row in awarded:
+            names.setdefault(row.person_id, public_name(row.person))
 
+    catalog = hat_catalog()
     view = build_hat_tricks_view(
         raw_schedule=raw_schedule,
         steals=steals,
         names=names,
         now=now,
+        bonuses=bonuses,
+        catalog=catalog,
         on_schedule_error=lambda error: current_app.logger.error("hat_schedule: %s", error),
     )
 
     html = render_template(
         "index.html",
         view=view,
-        recent=build_recent_steals(log, now),
+        recent=build_recent_steals(log, now, catalog=catalog),
         refresh_at=_refresh_at(view),
     )
     response = make_response(html)

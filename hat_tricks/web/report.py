@@ -24,11 +24,11 @@ from flask import (
     request,
 )
 
-from hat_tricks.hats import HAT_IDS, HatId, hat_by_id, is_hat_id
+from hat_tricks.hats import HatId
 from hat_tricks.score import Steal
 from hat_tricks.store.types import NAME_MAX, normalize_name
 from hat_tricks.web.imaging import UnreadablePhoto, process_photo
-from hat_tricks.web.support import ext, on_shift_now
+from hat_tricks.web.support import ext, hat_catalog, on_shift_now
 
 bp = Blueprint("report", __name__)
 
@@ -95,10 +95,11 @@ class Entered:
 
 
 def _hat_choices(on_shift: tuple[HatId, ...]) -> list[dict[str, Any]]:
-    """The six hats, the ones on shift now first, each in HAT_IDS order."""
-    ordered = [hat_id for hat_id in HAT_IDS if hat_id in on_shift]
-    ordered += [hat_id for hat_id in HAT_IDS if hat_id not in on_shift]
-    return [{"hat": hat_by_id(hat_id), "on_shift": hat_id in on_shift} for hat_id in ordered]
+    """Every hat in play, the ones on shift now first, each in catalog order."""
+    hats = hat_catalog().hats
+    ordered = [hat for hat in hats if hat.id in on_shift]
+    ordered += [hat for hat in hats if hat.id not in on_shift]
+    return [{"hat": hat, "on_shift": hat.id in on_shift} for hat in ordered]
 
 
 def _form_page(entered: Entered, error: str | None = None, status: int = 200) -> Response:
@@ -133,9 +134,10 @@ def submit() -> Response:
     if limit.is_full(client, hat_tricks.clock()):
         return _form_page(entered, TOO_MANY_REPORTS, 429)
 
-    if not is_hat_id(hat_value):
+    catalog = hat_catalog()
+    if not catalog.is_id(hat_value):
         return _form_page(entered, PICK_A_HAT, 400)
-    hat = hat_by_id(hat_value)
+    hat = catalog.hat(hat_value)
 
     thief = normalize_name(thief_value)
     if not thief:

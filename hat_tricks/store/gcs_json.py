@@ -17,8 +17,15 @@ The object looks like this, with every datetime in ISO 8601 with an offset:
       "people": [{"id", "name", "name_key", "created_at"}],
       "steals": [{"id", "hat_id", "person_id", "stolen_at", "recorded_by",
                   "photo_id", "created_at"}],
+      "hats": [{"id", "name", "photo_id", "added_by", "added_at"}],
+      "bonuses": [{"id", "person_id", "points", "reason", "awarded_at",
+                   "recorded_by", "created_at"}],
       "schedule": null | {"shifts", "version", "updated_by", "updated_at"}
     }
+
+"hats" holds only the hats an admin added; the six built-in ones come first
+from hat_tricks.hats. An object written before a key existed is read as
+having that key empty, so the format number has not changed.
 """
 
 import json
@@ -32,15 +39,18 @@ from typing import Any, TypeVar
 
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
-from hat_tricks.hats import is_hat_id
 from hat_tricks.score import Steal
 from hat_tricks.store.types import (
     NAME_MAX,
+    BonusRow,
+    HatRow,
     LoadedSteals,
     Person,
     StealLogRow,
     StoredSchedule,
+    hats_with_builtins,
     name_key,
+    new_hat_name_and_id,
     normalize_name,
     public_name,
 )
@@ -56,8 +66,28 @@ T = TypeVar("T")
 Data = dict[str, Any]
 
 
+# The keys whose value is a list of rows. A stored object written before one
+# of them existed is read as having it empty.
+ROW_KEYS = ("people", "steals", "hats", "bonuses")
+
+
 def _empty() -> Data:
-    return {"format": FORMAT, "people": [], "steals": [], "schedule": None}
+    return {
+        "format": FORMAT,
+        "people": [],
+        "steals": [],
+        "hats": [],
+        "bonuses": [],
+        "schedule": None,
+    }
+
+
+def _filled(data: Data) -> Data:
+    """The data with every key this version expects present."""
+    for key in ROW_KEYS:
+        data.setdefault(key, [])
+    data.setdefault("schedule", None)
+    return data
 
 
 def _to_text(at: datetime) -> str:
@@ -110,7 +140,7 @@ class GcsJsonHatStore:
             return _empty(), 0
         # The download sets the generation from the response headers, so the
         # data and the generation always belong to the same version.
-        return json.loads(raw), int(blob.generation)
+        return _filled(json.loads(raw)), int(blob.generation)
 
     def _read(self) -> Data:
         return self._download()[0]
@@ -151,11 +181,65 @@ class GcsJsonHatStore:
         now = utc_now()
         stamps = [row["created_at"] for row in data["people"]]
         stamps += [row["created_at"] for row in data["steals"]]
+        stamps += [row["added_at"] for row in data["hats"]]
+        stamps += [row["created_at"] for row in data["bonuses"]]
         if stamps:
             latest = max(_from_text(stamp) for stamp in stamps)
             if now <= latest:
                 now = latest + timedelta(microseconds=1)
         return now
+
+    def list_hats(self) -> list[HatRow]:
+        return hats_with_builtins(
+            [
+                HatRow(
+                    id=row["id"],
+                    name=row["name"],
+                    photo_id=row["photo_id"],
+                    added_by=row["added_by"],
+                    added_at=_from_text(row["added_at"]),
+                )
+                for row in self._read()["hats"]
+            ]
+        )
+
+    def add_hat(self, name: str, photo_id: str, added_by: str | None = None) -> HatRow:
+        def change(data: Data) -> tuple[HatRow, bool]:
+            existing = hats_with_builtins(
+                [
+                    HatRow(
+                        id=row["id"],
+                        name=row["name"],
+                        photo_id=row["photo_id"],
+                        added_by=row["added_by"],
+                        added_at=_from_text(row["added_at"]),
+                    )
+                    for row in data["hats"]
+                ]
+            )
+            normalized, hat_id = new_hat_name_and_id(name, existing)
+            added_at = self._next_created_at(data)
+            data["hats"].append(
+                {
+                    "id": hat_id,
+                    "name": normalized,
+                    "photo_id": photo_id,
+                    "added_by": added_by,
+                    "added_at": _to_text(added_at),
+                }
+            )
+            return (
+                HatRow(
+                    id=hat_id,
+                    name=normalized,
+                    photo_id=photo_id,
+                    added_by=added_by,
+                    added_at=added_at,
+                ),
+                True,
+            )
+
+        return self._write(change)
 
     @staticmethod
     def _log_rows(data: Data) -> list[tuple[StealLogRow, datetime]]:
@@ -165,7 +249,7 @@ class GcsJsonHatStore:
         for steal in data["steals"]:
             hat_id = steal["hat_id"]
             thief = people.get(steal["person_id"])
-            if thief is None or not is_hat_id(hat_id):
+            if thief is None:
                 continue
             rows.append(
                 (
@@ -231,8 +315,8 @@ class GcsJsonHatStore:
     def record_steal(self, steal: Steal, recorded_by: str, photo_id: str | None = None) -> str:
         if steal.stolen_at.tzinfo is None:
             raise ValueError("stolen_at must be timezone-aware")
-        if not is_hat_id(steal.hat_id):
-            raise ValueError(f"not a hat id: {steal.hat_id!r}")
+        if not steal.hat_id:
+            raise ValueError("a hat id is required")
         steal_id = str(uuid.uuid4())
         stolen_at = _to_text(steal.stolen_at)
 
@@ -260,6 +344,81 @@ class GcsJsonHatStore:
                 if steal["id"] == steal_id:
                     found = [row for row, _ in self._log_rows({**data, "steals": [steal]})]
                     del data["steals"][index]
+                    return (found[0] if found else None), True
+            return None, False
+
+        return self._write(change)
+
+    @staticmethod
+    def _bonus_rows(data: Data) -> list[tuple[BonusRow, datetime]]:
+        """Every bonus whose person exists, with its created_at, unsorted."""
+        people = {row["id"]: row["name"] for row in data["people"]}
+        rows: list[tuple[BonusRow, datetime]] = []
+        for bonus in data["bonuses"]:
+            person = people.get(bonus["person_id"])
+            if person is None:
+                continue
+            rows.append(
+                (
+                    BonusRow(
+                        id=bonus["id"],
+                        person_id=bonus["person_id"],
+                        person=person,
+                        points=bonus["points"],
+                        reason=bonus["reason"],
+                        awarded_at=_from_text(bonus["awarded_at"]),
+                        recorded_by=bonus["recorded_by"],
+                    ),
+                    _from_text(bonus["created_at"]),
+                )
+            )
+        return rows
+
+    def list_bonuses(self) -> list[BonusRow]:
+        rows = sorted(
+            self._bonus_rows(self._read()),
+            key=lambda pair: (pair[0].awarded_at, pair[1], pair[0].id),
+            reverse=True,
+        )
+        return [row for row, _created_at in rows]
+
+    def record_bonus(
+        self,
+        person_id: str,
+        points: int,
+        reason: str,
+        awarded_at: datetime,
+        recorded_by: str | None = None,
+    ) -> str:
+        if awarded_at.tzinfo is None:
+            raise ValueError("awarded_at must be timezone-aware")
+        bonus_id = str(uuid.uuid4())
+        awarded = _to_text(awarded_at)
+
+        def change(data: Data) -> tuple[str, bool]:
+            if not any(row["id"] == person_id for row in data["people"]):
+                raise ValueError(f"no person with id {person_id!r}")
+            data["bonuses"].append(
+                {
+                    "id": bonus_id,
+                    "person_id": person_id,
+                    "points": points,
+                    "reason": reason,
+                    "awarded_at": awarded,
+                    "recorded_by": recorded_by,
+                    "created_at": _to_text(self._next_created_at(data)),
+                }
+            )
+            return bonus_id, True
+
+        return self._write(change)
+
+    def delete_bonus(self, bonus_id: str) -> BonusRow | None:
+        def change(data: Data) -> tuple[BonusRow | None, bool]:
+            for index, bonus in enumerate(data["bonuses"]):
+                if bonus["id"] == bonus_id:
+                    found = [row for row, _ in self._bonus_rows({**data, "bonuses": [bonus]})]
+                    del data["bonuses"][index]
                     return (found[0] if found else None), True
             return None, False
 

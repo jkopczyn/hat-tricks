@@ -1,4 +1,4 @@
-"""What the app needs from wherever steals, people and the schedule are kept.
+"""What the app needs from wherever steals, people, hats and the schedule are kept.
 
 Two modules implement HatStore: store/sql.py for SQLite and Postgres, through
 SQLAlchemy Core, and store/gcs_json.py for one JSON object in a GCS bucket.
@@ -6,11 +6,12 @@ The tests also run against the in-memory fake in tests/fakes.py.
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import NamedTuple, Protocol
 
-from hat_tricks.hats import HatId
+from hat_tricks.hats import HAT_NAME_MAX, HATS, HatCatalog, HatId, hat_for, hat_id_from_name
 from hat_tricks.score import Steal
 
 NAME_MAX = 60  # longest accepted thief or reporter name, after normalize_name
@@ -33,6 +34,76 @@ class StealLogRow:
     stolen_at: datetime
     recorded_by: str | None  # "admin", or the reporter's name
     photo_id: str | None
+
+
+@dataclass(frozen=True)
+class HatRow:
+    """One hat in play: a built-in one, or one an admin added mid-game."""
+
+    id: HatId
+    name: str
+    photo_id: str | None  # None for a built-in hat, which has art on disk
+    added_by: str | None  # the adder's stored name, when one was given
+    added_at: datetime | None  # None for a built-in hat
+
+
+@dataclass(frozen=True)
+class BonusRow:
+    """Points awarded outside the scoring rules, such as for adding a hat."""
+
+    id: str  # str(uuid4())
+    person_id: str
+    person: str  # the person's stored name (not public_name)
+    points: int
+    reason: str  # shown in the admin log, e.g. "Added the Woven sombrero"
+    awarded_at: datetime
+    recorded_by: str | None  # "admin", or whoever recorded it
+
+
+class DuplicateHat(ValueError):
+    """A hat already has the id this name would get."""
+
+
+BUILTIN_HAT_ROWS: tuple[HatRow, ...] = tuple(
+    HatRow(id=hat.id, name=hat.name, photo_id=None, added_by=None, added_at=None) for hat in HATS
+)
+
+
+def hats_with_builtins(added: Sequence[HatRow]) -> list[HatRow]:
+    """The six built-in hats, then the added ones in the order they are given.
+
+    No backend stores the built-in hats. They are the list the app shipped
+    with, so every store starts from them and keeps only what was added.
+    """
+    return [*BUILTIN_HAT_ROWS, *added]
+
+
+def new_hat_name_and_id(name: str, existing: Sequence[HatRow]) -> tuple[str, HatId]:
+    """The stored name and the id for a new hat, with every refusal add_hat
+    promises. Every backend validates a new hat through this.
+
+    A name is a duplicate when its id is taken or when a hat already has that
+    name, ignoring case. Two hats with one name would give the pages two
+    boards and two cards with the same heading.
+    """
+    normalized = normalize_name(name)
+    if not normalized:
+        raise ValueError("a hat name is required")
+    if len(normalized) > HAT_NAME_MAX:
+        raise ValueError(f"a hat name may be at most {HAT_NAME_MAX} characters")
+    hat_id = hat_id_from_name(normalized)
+    if not hat_id:
+        raise ValueError("a hat name needs a letter or a digit in it")
+    if hat_id in {row.id for row in existing}:
+        raise DuplicateHat(f"a hat already has the id {hat_id!r}")
+    if normalized.casefold() in {row.name.casefold() for row in existing}:
+        raise DuplicateHat(f"a hat is already called {normalized!r}")
+    return normalized, hat_id
+
+
+def catalog_from(rows: Sequence[HatRow]) -> HatCatalog:
+    """The catalog for a hat list as a store returns it."""
+    return HatCatalog(hats=tuple(hat_for(row.id, row.name, row.photo_id) for row in rows))
 
 
 @dataclass(frozen=True)
@@ -63,6 +134,45 @@ def name_key(name: str) -> str:
 
 
 class HatStore(Protocol):
+    def list_hats(self) -> list[HatRow]:
+        """Every hat in play: the six built-in ones, then the added ones.
+
+        The added ones are oldest first, so the list only ever grows at the
+        end and the hat order on the pages stays put.
+        """
+        ...
+
+    def add_hat(self, name: str, photo_id: str, added_by: str | None = None) -> HatRow:
+        """Add a hat with this name and photo, and return its row.
+
+        The id is hat_id_from_name(name). Raises DuplicateHat when a hat
+        already has that id, and ValueError when the name is blank, longer
+        than HAT_NAME_MAX, or has nothing an id can be built from.
+        """
+        ...
+
+    def list_bonuses(self) -> list[BonusRow]:
+        """Every bonus, newest first: awarded_at, created_at, then id."""
+        ...
+
+    def record_bonus(
+        self,
+        person_id: str,
+        points: int,
+        reason: str,
+        awarded_at: datetime,
+        recorded_by: str | None = None,
+    ) -> str:
+        """Award points to a person and return the new bonus id.
+
+        Raises ValueError when awarded_at is naive or there is no such person.
+        """
+        ...
+
+    def delete_bonus(self, bonus_id: str) -> BonusRow | None:
+        """Delete a bonus and return the deleted row, or None if there was none."""
+        ...
+
     def load_steals(self) -> LoadedSteals:
         """Every recorded theft, oldest first, with the thieves' public names."""
         ...

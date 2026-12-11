@@ -1,11 +1,20 @@
 """The public page at /."""
 
 import json
+import re
 from urllib.parse import urlencode
 
 from hat_tricks.hats import HATS
 from hat_tricks.score import Steal
-from tests.web.conftest import RAW_SCHEDULE, ZERO_HAT_SCHEDULE, pacific
+from tests.web.conftest import (
+    RAW_SCHEDULE,
+    SOMBRERO_ID,
+    SOMBRERO_NAME,
+    SOMBRERO_PHOTO,
+    SOMBRERO_SCHEDULE,
+    ZERO_HAT_SCHEDULE,
+    pacific,
+)
 from tests.web.rules_text import RULE_BODIES
 
 
@@ -237,3 +246,65 @@ def test_serves_fonts_and_css(client):
     assert client.get("/static/css/site.css").status_code == 200
     assert client.get("/static/js/clock.js").status_code == 200
     assert client.get("/static/fonts/SpaceGrotesk-300-700.woff2").status_code == 200
+
+
+def test_shows_the_card_of_a_hat_added_mid_game_while_it_is_on_shift(client, store, sombrero):
+    assert store.save_schedule(SOMBRERO_SCHEDULE, 0, "admin")
+    add_steal(store, sombrero.id, "Ada", pacific("2020-01-01T10:05:00"))
+
+    html = page(client)
+
+    assert SOMBRERO_NAME in html
+    assert f"/photos/{SOMBRERO_PHOTO}.jpg" in html
+    assert "Last stolen by Ada at Wed 10:05 AM" in html
+
+
+def test_keeps_a_hat_added_mid_game_off_the_page_while_it_is_not_on_shift(
+    client, store, sombrero, schedule
+):
+    html = page(client)
+
+    assert SOMBRERO_NAME not in html
+    assert SOMBRERO_ID not in html
+    assert f"/photos/{SOMBRERO_PHOTO}.jpg" not in html
+
+
+def test_scores_a_hat_added_mid_game_on_its_own_board(client, store, sombrero):
+    assert store.save_schedule(SOMBRERO_SCHEDULE, 0, "admin")
+    add_steal(store, sombrero.id, "Ada", pacific("2020-01-01T10:05:00"))
+
+    html = page(client)
+
+    boards = html.index("Leaderboards")
+    assert SOMBRERO_NAME in html[boards:]
+
+
+def test_overall_board_counts_a_bonus_for_someone_with_no_steals(client, store, schedule):
+    adder = store.find_or_create_person("Grace")
+    store.record_bonus(
+        person_id=adder.id,
+        points=5,
+        reason="Added the Woven sombrero",
+        awarded_at=pacific("2020-01-01T10:05:00"),
+        recorded_by="admin",
+    )
+
+    html = page(client)
+
+    overall = html.index("Overall")
+    row = html.index("Grace", overall)
+    assert "Grace" in html
+    # The bonus is in the points column and counts as no steal.
+    assert re.search(r'Grace</td>\s*<td class="board-number">0</td>', html[row - 40 :])
+    assert "Added the Woven sombrero" not in html
+
+
+def test_falls_back_to_the_builtin_hats_when_the_hat_list_cannot_be_read(
+    client, store, sombrero, schedule
+):
+    store.fail_list_hats = True
+
+    html = page(client)
+
+    assert "Wizard hat" in html
+    assert SOMBRERO_NAME not in html

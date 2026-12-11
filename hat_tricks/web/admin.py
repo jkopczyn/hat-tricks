@@ -1,4 +1,5 @@
-"""The admin tool: signing in, recording steals, the steal log, the schedule.
+"""The admin tool: signing in, recording steals, adding hats, the logs and
+the schedule.
 
 Access is a shared token (see auth.py). A GET without it goes to the sign-in
 page; a POST without it writes nothing and says so.
@@ -23,7 +24,7 @@ from flask import (
 )
 
 from hat_tricks.fmt import format_shift_time
-from hat_tricks.hats import HAT_IDS, HATS, Hat, hat_by_id, is_hat_id
+from hat_tricks.hats import HAT_NAME_MAX, Hat, hat_id_from_name
 from hat_tricks.schedule import (
     DraftRow,
     Schedule,
@@ -35,11 +36,24 @@ from hat_tricks.schedule import (
     is_off_shift,
     parse_schedule,
 )
-from hat_tricks.score import Steal
-from hat_tricks.store.types import NAME_MAX, StealLogRow, normalize_name
+from hat_tricks.score import ADD_HAT_POINTS, Steal
+from hat_tricks.store.types import (
+    NAME_MAX,
+    BonusRow,
+    DuplicateHat,
+    StealLogRow,
+    normalize_name,
+)
 from hat_tricks.timeutil import from_pacific_wall
 from hat_tricks.web.auth import ADMIN_NAME, EXPIRED, is_admin, sign_in, sign_out, token_matches
-from hat_tricks.web.support import current_schedule, ext, on_shift_now, raw_schedule
+from hat_tricks.web.imaging import UnreadablePhoto, process_photo
+from hat_tricks.web.support import (
+    current_schedule,
+    ext,
+    hat_catalog,
+    on_shift_now,
+    raw_schedule,
+)
 
 # Full paths, so the index is /admin and not /admin/.
 bp = Blueprint("admin", __name__)
@@ -57,7 +71,19 @@ NAME_TOO_LONG = f"Names can be at most {NAME_MAX} characters."
 BAD_TIME = "That time isn't valid."
 FUTURE_TIME = "That time is in the future."
 STEAL_GONE = "That steal is gone."
+BONUS_GONE = "That bonus is gone."
 DELETED = "Deleted"
+
+HAT_NAME_REQUIRED = "Name the hat."
+HAT_NAME_TOO_LONG = f"Hat names can be at most {HAT_NAME_MAX} characters."
+HAT_NAME_UNUSABLE = "That name needs a letter or a digit in it."
+HAT_EXISTS = "There's already a hat with that name."
+HAT_PHOTO_REQUIRED = "Add a photo of the hat."
+HAT_PHOTO_TOO_LARGE = "That photo is larger than 10 MB."
+HAT_PHOTO_UNREADABLE = "That file isn't a photo we can read."
+# The hat is added before the bonus is recorded, and removing a hat is not
+# something the admin tool can do, so a failed bonus is reported instead.
+BONUS_NOT_RECORDED = "{person}'s points for it weren't recorded."
 
 SCHEDULE_SAVED = "Schedule saved."
 SCHEDULE_UNREADABLE_FORM = "That schedule couldn't be read. Reload and try again."
@@ -75,6 +101,7 @@ SCHEDULE_FROM_ENV = "The schedule is set by HAT_TRICKS_SCHEDULE and can't be edi
 # A little slack for a phone whose clock runs ahead of the server's.
 FUTURE_SLACK = timedelta(seconds=60)
 STEAL_ID_PATTERN = re.compile(r"[0-9a-f-]{36}", re.IGNORECASE)
+BONUS_ID_PATTERN = STEAL_ID_PATTERN
 
 
 @dataclass(frozen=True)
@@ -84,6 +111,14 @@ class Entered:
     hat: str = ""
     thief: str = ""
     stolen_at: str = ""
+
+
+@dataclass(frozen=True)
+class AddedHat:
+    """What the admin typed into the add-a-hat form, for an error page."""
+
+    name: str = ""
+    added_by: str = ""
 
 
 @dataclass(frozen=True)
@@ -136,6 +171,18 @@ class LogEntry:
     off_shift: bool
 
 
+@dataclass(frozen=True)
+class BonusEntry:
+    """One awarded bonus, as the page shows it."""
+
+    id: str
+    person: str
+    points: int
+    reason: str
+    at_label: str
+    recorded_by: str | None
+
+
 def require_admin(view: Callable[..., Response]) -> Callable[..., Response]:
     """Let signed-in requests through; send everyone else to the sign-in page."""
 
@@ -185,9 +232,9 @@ def sign_out_submit() -> Response:
 
 
 def _hat_choices(at: datetime) -> list[HatChoice]:
-    """The six hats in their usual order, the ones on shift now marked."""
+    """Every hat in play, in catalog order, the ones on shift now marked."""
     on_shift = on_shift_now(at)
-    return [HatChoice(hat=hat_by_id(hat_id), on_shift=hat_id in on_shift) for hat_id in HAT_IDS]
+    return [HatChoice(hat=hat, on_shift=hat.id in on_shift) for hat in hat_catalog().hats]
 
 
 def _log_entries(rows: list[StealLogRow]) -> list[LogEntry]:
@@ -197,15 +244,30 @@ def _log_entries(rows: list[StealLogRow]) -> list[LogEntry]:
     it. A schedule that cannot be read counts as empty.
     """
     schedule = current_schedule()
+    catalog = hat_catalog()
     return [
         LogEntry(
             id=row.id,
-            hat=hat_by_id(row.hat_id),
+            hat=catalog.display(row.hat_id),
             thief=row.thief,
             at_label=format_shift_time(row.stolen_at),
             recorded_by=row.recorded_by,
             photo_url=f"/photos/{row.photo_id}.jpg" if row.photo_id else None,
             off_shift=is_off_shift(schedule, row.hat_id, row.stolen_at),
+        )
+        for row in rows
+    ]
+
+
+def _bonus_entries(rows: list[BonusRow]) -> list[BonusEntry]:
+    return [
+        BonusEntry(
+            id=row.id,
+            person=row.person,
+            points=row.points,
+            reason=row.reason,
+            at_label=format_shift_time(row.awarded_at),
+            recorded_by=row.recorded_by,
         )
         for row in rows
     ]
@@ -228,7 +290,7 @@ def _stored_schedule() -> tuple[Schedule, int, bool]:
             return (), 0, True
         raw, version = stored.raw, stored.version
     try:
-        return parse_schedule(raw), version, False
+        return parse_schedule(raw, hat_catalog()), version, False
     except Exception as error:  # noqa: BLE001 - an unreadable schedule is editable
         current_app.logger.error("hat_schedule: %s", error)
         return (), version, True
@@ -250,10 +312,11 @@ def _stored_editor() -> Editor:
 
 
 def _read_only_shifts(schedule: Schedule) -> list[ReadOnlyShift]:
+    catalog = hat_catalog()
     return [
         ReadOnlyShift(
             label=f"{format_shift_time(shift.start)} to {format_shift_time(shift.end)}",
-            hats=", ".join(hat_by_id(hat_id).name for hat_id in shift.hats) or "No hats",
+            hats=", ".join(catalog.display(hat_id).name for hat_id in shift.hats) or "No hats",
         )
         for shift in schedule
     ]
@@ -263,11 +326,14 @@ def _admin_page(
     *,
     entered: Entered | None = None,
     record_error: str | None = None,
+    added_hat: AddedHat | None = None,
+    hat_error: str | None = None,
     editor: Editor | None = None,
     status: int = 200,
 ) -> Response:
     hat_tricks = ext()
     log = hat_tricks.store.list_steal_log()
+    bonuses = hat_tricks.store.list_bonuses()
     if editor is None:
         editor = _stored_editor()
     html = render_template(
@@ -275,12 +341,17 @@ def _admin_page(
         choices=_hat_choices(hat_tricks.clock()),
         entered=entered or Entered(),
         record_error=record_error,
+        added_hat=added_hat or AddedHat(),
+        hat_error=hat_error,
+        hat_name_max=HAT_NAME_MAX,
+        bonuses=_bonus_entries(bonuses),
+        bonus_count=len(bonuses),
         people=hat_tricks.store.list_people(),
         name_max=NAME_MAX,
         log=_log_entries(log),
         steal_count=len(log),
         editor=editor,
-        hats=HATS,
+        hats=hat_catalog().hats,
         read_only_shifts=_read_only_shifts(_stored_schedule()[0]) if editor.read_only else [],
         env_note=SCHEDULE_FROM_ENV,
     )
@@ -300,7 +371,7 @@ def _off_shift_warning(hat: Hat, stolen_at: datetime) -> str | None:
     failure is logged and no warning is shown.
     """
     try:
-        schedule = parse_schedule(raw_schedule())
+        schedule = parse_schedule(raw_schedule(), hat_catalog())
     except Exception as error:  # noqa: BLE001 - the steal is recorded either way
         current_app.logger.error("hat_schedule: %s", error)
         return None
@@ -330,9 +401,10 @@ def record_steal() -> Response:
     wall = request.form.get("stolen_at", "").strip()
     entered = Entered(hat=hat_value, thief=thief_value, stolen_at=wall)
 
-    if not is_hat_id(hat_value):
+    catalog = hat_catalog()
+    if not catalog.is_id(hat_value):
         return _admin_page(entered=entered, record_error=PICK_A_HAT, status=400)
-    hat = hat_by_id(hat_value)
+    hat = catalog.hat(hat_value)
 
     thief = normalize_name(thief_value)
     if not thief:
@@ -374,6 +446,107 @@ def delete_steal(steal_id: str) -> Response:
             # The steal is already gone, which is what the admin asked for.
             # A photo left behind is unreachable from the app.
             current_app.logger.exception("could not delete photo %s", row.photo_id)
+    flash(DELETED)
+    return make_response(redirect(ADMIN_PAGE, code=303))
+
+
+def _hat_page(added_hat: AddedHat, error: str, status: int = 400) -> Response:
+    return _admin_page(added_hat=added_hat, hat_error=error, status=status)
+
+
+def _hat_name_error(name: str) -> str | None:
+    """Why this name cannot become a hat, if it cannot."""
+    if not name:
+        return HAT_NAME_REQUIRED
+    if len(name) > HAT_NAME_MAX:
+        return HAT_NAME_TOO_LONG
+    hat_id = hat_id_from_name(name)
+    if not hat_id:
+        return HAT_NAME_UNUSABLE
+    catalog = hat_catalog()
+    if catalog.is_id(hat_id):
+        return HAT_EXISTS
+    if name.casefold() in {hat.name.casefold() for hat in catalog.hats}:
+        return HAT_EXISTS
+    return None
+
+
+@bp.post("/admin/hats")
+@require_admin
+def add_hat() -> Response:
+    """Add a hat to the game, and credit whoever brought it.
+
+    The photo is processed like a steal photo and is both the hat's card art
+    and its photo, since an added hat has no line art.
+    """
+    hat_tricks = ext()
+    name_value = request.form.get("name", "")
+    adder_value = request.form.get("added_by", "")
+    entered = AddedHat(name=name_value, added_by=adder_value)
+
+    name = normalize_name(name_value)
+    name_error = _hat_name_error(name)
+    if name_error is not None:
+        return _hat_page(entered, name_error)
+
+    adder = normalize_name(adder_value)
+    if len(adder) > NAME_MAX:
+        return _hat_page(entered, NAME_TOO_LONG)
+
+    upload = request.files.get("photo")
+    data = upload.read() if upload is not None else b""
+    if not data:
+        return _hat_page(entered, HAT_PHOTO_REQUIRED)
+    if len(data) > hat_tricks.settings.max_photo_bytes:
+        return _hat_page(entered, HAT_PHOTO_TOO_LARGE)
+    try:
+        jpeg = process_photo(data)
+    except UnreadablePhoto:
+        return _hat_page(entered, HAT_PHOTO_UNREADABLE)
+
+    photo_id = hat_tricks.photos.put(jpeg)
+    try:
+        person = hat_tricks.store.find_or_create_person(adder) if adder else None
+        hat = hat_tricks.store.add_hat(
+            name, photo_id, added_by=person.name if person is not None else None
+        )
+    except DuplicateHat:
+        # Another admin added a hat with this name since the page was loaded.
+        hat_tricks.photos.delete(photo_id)
+        return _hat_page(entered, HAT_EXISTS)
+    except Exception:
+        # Nothing points at the photo, so it would be stored for nobody.
+        hat_tricks.photos.delete(photo_id)
+        raise
+
+    flash(f"Added the {hat.name}.")
+    if person is not None:
+        try:
+            hat_tricks.store.record_bonus(
+                person_id=person.id,
+                points=ADD_HAT_POINTS,
+                reason=f"Added the {hat.name}",
+                awarded_at=hat_tricks.clock(),
+                recorded_by=ADMIN_NAME,
+            )
+        except Exception as error:  # noqa: BLE001 - the hat is added either way
+            current_app.logger.error("hat_bonus: %s", error)
+            flash(BONUS_NOT_RECORDED.format(person=person.name))
+        else:
+            flash(f"{person.name} gets {ADD_HAT_POINTS} points for adding it.")
+    return make_response(redirect(ADMIN_PAGE, code=303))
+
+
+@bp.post("/admin/bonuses/<bonus_id>/delete")
+@require_admin
+def delete_bonus(bonus_id: str) -> Response:
+    hat_tricks = ext()
+    if not BONUS_ID_PATTERN.fullmatch(bonus_id):
+        flash(BONUS_GONE)
+        return make_response(redirect(ADMIN_PAGE, code=303))
+    if hat_tricks.store.delete_bonus(bonus_id) is None:
+        flash(BONUS_GONE)
+        return make_response(redirect(ADMIN_PAGE, code=303))
     flash(DELETED)
     return make_response(redirect(ADMIN_PAGE, code=303))
 
@@ -467,7 +640,7 @@ def save_schedule() -> Response:
         return _editor_page(rows, end, version, SCHEDULE_REFUSED, 400)
 
     try:
-        json_text = draft_to_json(ScheduleDraft(rows=_draft_rows(rows), end=end))
+        json_text = draft_to_json(ScheduleDraft(rows=_draft_rows(rows), end=end), hat_catalog())
     except ScheduleParseError as error:
         message = str(error)
         return _editor_page(rows, end, version, message[:1].upper() + message[1:], 400)
