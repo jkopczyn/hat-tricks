@@ -17,8 +17,15 @@ The object looks like this, with every datetime in ISO 8601 with an offset:
       "people": [{"id", "name", "name_key", "created_at"}],
       "steals": [{"id", "hat_id", "person_id", "stolen_at", "recorded_by",
                   "photo_id", "created_at"}],
+      "claims": [{"id", "steal_id", "victim_person_id", "status",
+                  "classifier_verdict", "decided_by", "decided_at",
+                  "created_at"}],
       "schedule": null | {"shifts", "version", "updated_by", "updated_at"}
     }
+
+"claims" came later than the rest, so an object written before the mid-selfie
+feature has no such key. Every read goes through _claims, which treats a
+missing key as an empty list, and the format number stays 1.
 """
 
 import json
@@ -36,11 +43,17 @@ from hat_tricks.hats import is_hat_id
 from hat_tricks.score import Steal
 from hat_tricks.store.types import (
     NAME_MAX,
+    ClassifierVerdict,
     ConcurrentWrite,
+    DecidedBy,
     LoadedSteals,
+    MidSelfieClaim,
+    MidSelfieStatus,
     Person,
+    PreviousSteal,
     StealLogRow,
     StoredSchedule,
+    check_claim_fields,
     name_key,
     normalize_name,
     public_name,
@@ -58,7 +71,16 @@ Data = dict[str, Any]
 
 
 def _empty() -> Data:
-    return {"format": FORMAT, "people": [], "steals": [], "schedule": None}
+    return {"format": FORMAT, "people": [], "steals": [], "claims": [], "schedule": None}
+
+
+def _claims(data: Data) -> list[Data]:
+    """The claim rows, added to the data when the object predates them."""
+    claims = data.get("claims")
+    if not isinstance(claims, list):
+        claims = []
+        data["claims"] = claims
+    return claims
 
 
 def _to_text(at: datetime) -> str:
@@ -243,6 +265,9 @@ class GcsJsonHatStore:
             for steal in data["steals"]:
                 if steal["person_id"] == from_id:
                     steal["person_id"] = into_id
+            for claim in _claims(data):
+                if claim["victim_person_id"] == from_id:
+                    claim["victim_person_id"] = into_id
             data["people"] = [row for row in data["people"] if row["id"] != from_id]
             return None, True
 
@@ -285,7 +310,114 @@ class GcsJsonHatStore:
                 if steal["id"] == steal_id:
                     found = [row for row, _ in self._log_rows({**data, "steals": [steal]})]
                     del data["steals"][index]
+                    data["claims"] = [
+                        claim for claim in _claims(data) if claim["steal_id"] != steal_id
+                    ]
                     return (found[0] if found else None), True
+            return None, False
+
+        return self._write(change)
+
+    def previous_steal(self, steal_id: str) -> PreviousSteal | None:
+        rows = sorted(
+            self._log_rows(self._read()),
+            key=lambda pair: (pair[0].stolen_at, pair[1], pair[0].id),
+        )
+        index = next((at for at, pair in enumerate(rows) if pair[0].id == steal_id), None)
+        if index is None:
+            return None
+        hat_id = rows[index][0].hat_id
+        for row, created_at in reversed(rows[:index]):
+            if row.hat_id != hat_id:
+                continue
+            return PreviousSteal(
+                id=row.id,
+                person_id=row.person_id,
+                hat_id=row.hat_id,
+                stolen_at=row.stolen_at,
+                created_at=created_at,
+                photo_id=row.photo_id,
+            )
+        return None
+
+    def record_mid_selfie_claim(
+        self,
+        *,
+        steal_id: str,
+        victim_person_id: str | None,
+        status: MidSelfieStatus,
+        classifier_verdict: ClassifierVerdict,
+        decided_by: DecidedBy,
+        decided_at: datetime,
+    ) -> str:
+        check_claim_fields(status, classifier_verdict, decided_by, decided_at)
+        claim_id = str(uuid.uuid4())
+        decided = _to_text(decided_at)
+
+        def change(data: Data) -> tuple[str, bool]:
+            if not any(row["id"] == steal_id for row in data["steals"]):
+                raise ValueError(f"no steal with id {steal_id!r}")
+            if victim_person_id is not None and not any(
+                row["id"] == victim_person_id for row in data["people"]
+            ):
+                raise ValueError(f"no person with id {victim_person_id!r}")
+            _claims(data).append(
+                {
+                    "id": claim_id,
+                    "steal_id": steal_id,
+                    "victim_person_id": victim_person_id,
+                    "status": status,
+                    "classifier_verdict": classifier_verdict,
+                    "decided_by": decided_by,
+                    "decided_at": decided,
+                    "created_at": _to_text(self._next_created_at(data)),
+                }
+            )
+            return claim_id, True
+
+        return self._write(change)
+
+    @staticmethod
+    def _claim(row: Data) -> MidSelfieClaim:
+        return MidSelfieClaim(
+            id=row["id"],
+            steal_id=row["steal_id"],
+            victim_person_id=row["victim_person_id"],
+            status=row["status"],
+            classifier_verdict=row["classifier_verdict"],
+            decided_by=row["decided_by"],
+            decided_at=_from_text(row["decided_at"]),
+        )
+
+    def list_mid_selfie_claims(self) -> list[MidSelfieClaim]:
+        claims = [self._claim(row) for row in _claims(self._read())]
+        return sorted(claims, key=lambda claim: (claim.decided_at, claim.id))
+
+    def get_mid_selfie_claim(self, claim_id: str) -> MidSelfieClaim | None:
+        for row in _claims(self._read()):
+            if row["id"] == claim_id:
+                return self._claim(row)
+        return None
+
+    def decide_mid_selfie_claim(
+        self,
+        claim_id: str,
+        *,
+        status: MidSelfieStatus,
+        decided_by: DecidedBy,
+        decided_at: datetime,
+    ) -> MidSelfieClaim | None:
+        check_claim_fields(status, "skipped", decided_by, decided_at)
+        decided = _to_text(decided_at)
+
+        def change(data: Data) -> tuple[MidSelfieClaim | None, bool]:
+            for row in _claims(data):
+                if row["id"] != claim_id:
+                    continue
+                row["status"] = status
+                row["decided_by"] = decided_by
+                row["decided_at"] = decided
+                return self._claim(row), True
             return None, False
 
         return self._write(change)

@@ -16,6 +16,7 @@ from tests.store.conftest import Backend
 
 AT = datetime(2020, 1, 3, 22, 0, tzinfo=UTC)
 EARLIER = datetime(2020, 1, 3, 21, 0, tzinfo=UTC)
+NAIVE = datetime(2020, 1, 3, 22, 0)
 
 
 def test_is_empty_when_the_database_is_new(store: HatStore) -> None:
@@ -210,6 +211,189 @@ def test_returns_aware_utc_datetimes(store: HatStore) -> None:
     steal = store.load_steals().steals[0]
     assert steal.stolen_at.tzinfo is not None
     assert steal.stolen_at == AT
+
+
+def test_previous_steal_is_none_for_the_first_steal_of_a_hat(store: HatStore) -> None:
+    thief = store.find_or_create_person("Ada")
+    steal_id = store.record_steal(
+        Steal(hat_id="wizard", user_id=thief.id, stolen_at=EARLIER), "admin"
+    )
+    assert store.previous_steal(steal_id) is None
+    assert store.previous_steal(str(uuid.uuid4())) is None
+
+
+def test_previous_steal_is_the_last_steal_of_the_same_hat(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    grace = store.find_or_create_person("Grace")
+    photo_id = new_photo_id()
+    first = store.record_steal(
+        Steal(hat_id="wizard", user_id=ada.id, stolen_at=EARLIER), "Ada", photo_id=photo_id
+    )
+    store.record_steal(Steal(hat_id="crown", user_id=grace.id, stolen_at=EARLIER), "admin")
+    second = store.record_steal(Steal(hat_id="wizard", user_id=grace.id, stolen_at=AT), "Grace")
+
+    previous = store.previous_steal(second)
+
+    assert previous is not None
+    assert previous.id == first
+    assert previous.person_id == ada.id
+    assert previous.hat_id == "wizard"
+    assert previous.stolen_at == EARLIER
+    assert previous.photo_id == photo_id
+    assert previous.created_at.tzinfo is not None
+    assert previous.created_at.utcoffset().total_seconds() == 0
+
+
+def test_previous_steal_breaks_an_equal_stolen_at_by_creation(store: HatStore) -> None:
+    thief = store.find_or_create_person("Ada")
+    first = store.record_steal(Steal(hat_id="wizard", user_id=thief.id, stolen_at=AT), "admin")
+    second = store.record_steal(Steal(hat_id="wizard", user_id=thief.id, stolen_at=AT), "admin")
+
+    assert store.previous_steal(first) is None
+    found = store.previous_steal(second)
+    assert found is not None and found.id == first
+
+
+def record_claim(store: HatStore, steal_id: str, victim_id: str | None, **fields: object) -> str:
+    values: dict[str, object] = {
+        "status": "pending",
+        "classifier_verdict": "skipped",
+        "decided_by": "gate",
+        "decided_at": AT,
+    }
+    values.update(fields)
+    return store.record_mid_selfie_claim(
+        steal_id=steal_id,
+        victim_person_id=victim_id,
+        **values,  # type: ignore[arg-type]
+    )
+
+
+def test_records_lists_and_reads_a_mid_selfie_claim(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    grace = store.find_or_create_person("Grace")
+    store.record_steal(Steal(hat_id="wizard", user_id=ada.id, stolen_at=EARLIER), "Ada")
+    steal_id = store.record_steal(Steal(hat_id="wizard", user_id=grace.id, stolen_at=AT), "Grace")
+
+    claim_id = record_claim(store, steal_id, ada.id, status="provisional", classifier_verdict="yes")
+
+    claim = store.get_mid_selfie_claim(claim_id)
+    assert claim is not None
+    assert claim.id == claim_id
+    assert claim.steal_id == steal_id
+    assert claim.victim_person_id == ada.id
+    assert claim.status == "provisional"
+    assert claim.classifier_verdict == "yes"
+    assert claim.decided_by == "gate"
+    assert claim.decided_at == AT
+    assert claim.decided_at.tzinfo is not None
+    assert store.list_mid_selfie_claims() == [claim]
+    assert store.get_mid_selfie_claim(str(uuid.uuid4())) is None
+
+
+def test_records_a_claim_with_no_victim(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    steal_id = store.record_steal(Steal(hat_id="wizard", user_id=ada.id, stolen_at=AT), "Ada")
+
+    claim_id = record_claim(store, steal_id, None, status="rejected_gate")
+
+    claim = store.get_mid_selfie_claim(claim_id)
+    assert claim is not None
+    assert claim.victim_person_id is None
+    assert claim.status == "rejected_gate"
+
+
+def test_lists_claims_oldest_decision_first(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    first_steal = store.record_steal(
+        Steal(hat_id="wizard", user_id=ada.id, stolen_at=EARLIER), "Ada"
+    )
+    second_steal = store.record_steal(Steal(hat_id="crown", user_id=ada.id, stolen_at=AT), "Ada")
+    later = record_claim(store, first_steal, None, decided_at=AT)
+    earlier = record_claim(store, second_steal, None, decided_at=EARLIER)
+
+    assert [claim.id for claim in store.list_mid_selfie_claims()] == [earlier, later]
+
+
+def test_decides_a_claim(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    grace = store.find_or_create_person("Grace")
+    store.record_steal(Steal(hat_id="wizard", user_id=ada.id, stolen_at=EARLIER), "Ada")
+    steal_id = store.record_steal(Steal(hat_id="wizard", user_id=grace.id, stolen_at=AT), "Grace")
+    claim_id = record_claim(store, steal_id, ada.id, classifier_verdict="no")
+
+    decided = store.decide_mid_selfie_claim(
+        claim_id, status="confirmed", decided_by="victim", decided_at=AT
+    )
+
+    assert decided is not None
+    assert decided.status == "confirmed"
+    assert decided.decided_by == "victim"
+    assert decided.classifier_verdict == "no"
+    assert store.get_mid_selfie_claim(claim_id) == decided
+    assert (
+        store.decide_mid_selfie_claim(
+            str(uuid.uuid4()), status="rejected", decided_by="admin", decided_at=AT
+        )
+        is None
+    )
+
+
+def test_refuses_a_claim_on_an_unknown_steal_or_victim(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    steal_id = store.record_steal(Steal(hat_id="wizard", user_id=ada.id, stolen_at=AT), "Ada")
+
+    with pytest.raises(ValueError):
+        record_claim(store, str(uuid.uuid4()), None)
+    with pytest.raises(ValueError):
+        record_claim(store, steal_id, str(uuid.uuid4()))
+    assert store.list_mid_selfie_claims() == []
+
+
+def test_refuses_a_claim_field_it_does_not_know(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    steal_id = store.record_steal(Steal(hat_id="wizard", user_id=ada.id, stolen_at=AT), "Ada")
+
+    for field, value in (
+        ("status", "maybe"),
+        ("classifier_verdict", "perhaps"),
+        ("decided_by", "nobody"),
+        ("decided_at", NAIVE),
+    ):
+        with pytest.raises(ValueError):
+            record_claim(store, steal_id, None, **{field: value})
+
+    claim_id = record_claim(store, steal_id, None)
+    with pytest.raises(ValueError):
+        store.decide_mid_selfie_claim(claim_id, status="maybe", decided_by="admin", decided_at=AT)  # type: ignore[arg-type]
+    claim = store.get_mid_selfie_claim(claim_id)
+    assert claim is not None and claim.status == "pending"
+
+
+def test_deleting_a_steal_deletes_its_claim(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    steal_id = store.record_steal(Steal(hat_id="wizard", user_id=ada.id, stolen_at=AT), "Ada")
+    claim_id = record_claim(store, steal_id, None)
+
+    store.delete_steal(steal_id)
+
+    assert store.get_mid_selfie_claim(claim_id) is None
+    assert store.list_mid_selfie_claims() == []
+
+
+def test_merging_a_player_moves_the_claims_against_them(store: HatStore) -> None:
+    away = store.find_or_create_person("Adaa")
+    keep = store.find_or_create_person("Ada")
+    grace = store.find_or_create_person("Grace")
+    store.record_steal(Steal(hat_id="wizard", user_id=away.id, stolen_at=EARLIER), "admin")
+    steal_id = store.record_steal(Steal(hat_id="wizard", user_id=grace.id, stolen_at=AT), "Grace")
+    claim_id = record_claim(store, steal_id, away.id)
+
+    store.merge_people(away.id, keep.id)
+
+    claim = store.get_mid_selfie_claim(claim_id)
+    assert claim is not None
+    assert claim.victim_person_id == keep.id
 
 
 def test_orders_equal_stolen_at_by_creation(store: HatStore) -> None:

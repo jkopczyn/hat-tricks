@@ -4,6 +4,10 @@ Table and column names match the TypeScript schema in port:src/db/schema.ts,
 with two additions the Python app needs: person.name_key for find-or-create,
 and hat_steals.photo_id for the self-report photos. The app creates these
 tables on a new, empty database and does not migrate the TypeScript app's.
+
+mid_selfie_claim came later than the other tables. create_all creates whatever
+is missing, so a database made before it gains the table the next time the app
+starts, and nothing has to be done by hand.
 """
 
 from datetime import UTC, datetime
@@ -25,6 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.engine import Dialect
 
 from hat_tricks.hats import HAT_IDS
+from hat_tricks.store.types import CLASSIFIER_VERDICTS, DECIDED_BY, MID_SELFIE_STATUSES
 
 PHOTO_ID_LENGTH = 32
 UUID_LENGTH = 36
@@ -89,6 +94,46 @@ hat_steals = Table(
         name="hat_steals_hat_id_known",
     ),
     Index("hat_steals_hat_stolen_at_idx", "hat_id", "stolen_at"),
+)
+
+# One row per mid-selfie claim. The table is created by create_all, so a
+# database made before this feature gains it the next time the app starts.
+mid_selfie_claim = Table(
+    "mid_selfie_claim",
+    metadata,
+    Column("id", String(UUID_LENGTH), primary_key=True),
+    Column(
+        "steal_id",
+        String(UUID_LENGTH),
+        ForeignKey("hat_steals.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    ),
+    Column(
+        "victim_person_id",
+        String(UUID_LENGTH),
+        ForeignKey("person.id", ondelete="SET NULL"),
+        nullable=True,
+    ),
+    Column("status", Text, nullable=False),
+    Column("classifier_verdict", Text, nullable=False),
+    Column("decided_by", Text, nullable=False),
+    Column("decided_at", UtcDateTime, nullable=False),
+    Column("created_at", UtcDateTime, nullable=False),
+    CheckConstraint(
+        "status IN (" + ", ".join(f"'{status}'" for status in MID_SELFIE_STATUSES) + ")",
+        name="mid_selfie_claim_status_known",
+    ),
+    CheckConstraint(
+        "classifier_verdict IN ("
+        + ", ".join(f"'{verdict}'" for verdict in CLASSIFIER_VERDICTS)
+        + ")",
+        name="mid_selfie_claim_verdict_known",
+    ),
+    CheckConstraint(
+        "decided_by IN (" + ", ".join(f"'{who}'" for who in DECIDED_BY) + ")",
+        name="mid_selfie_claim_decided_by_known",
+    ),
 )
 
 hat_schedule = Table(
