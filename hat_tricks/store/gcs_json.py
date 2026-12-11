@@ -33,7 +33,7 @@ import random
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
@@ -408,6 +408,7 @@ class GcsJsonHatStore:
         status: MidSelfieStatus,
         decided_by: DecidedBy,
         decided_at: datetime,
+        only_if_status: Sequence[str] | None = None,
     ) -> MidSelfieClaim | None:
         check_claim_fields(status, "skipped", decided_by, decided_at)
         decided = _to_text(decided_at)
@@ -416,6 +417,10 @@ class GcsJsonHatStore:
             for row in _claims(data):
                 if row["id"] != claim_id:
                     continue
+                # Inside the read-modify-write, so a decision taken between a
+                # caller's read and this write cannot be overwritten.
+                if only_if_status is not None and row["status"] not in only_if_status:
+                    return None, False
                 row["status"] = status
                 row["decided_by"] = decided_by
                 row["decided_at"] = decided

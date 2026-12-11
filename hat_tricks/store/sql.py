@@ -10,6 +10,7 @@ do not race.
 
 import threading
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -438,12 +439,18 @@ class SqlHatStore:
         status: MidSelfieStatus,
         decided_by: DecidedBy,
         decided_at: datetime,
+        only_if_status: Sequence[str] | None = None,
     ) -> MidSelfieClaim | None:
         check_claim_fields(status, "skipped", decided_by, decided_at)
+        where = [mid_selfie_claim.c.id == claim_id]
+        if only_if_status is not None:
+            # In the UPDATE itself, so a decision taken between a caller's read
+            # and this write cannot be overwritten.
+            where.append(mid_selfie_claim.c.status.in_(tuple(only_if_status)))
         with self._write_engine.begin() as connection:
             changed = connection.execute(
                 update(mid_selfie_claim)
-                .where(mid_selfie_claim.c.id == claim_id)
+                .where(*where)
                 .values(status=status, decided_by=decided_by, decided_at=decided_at)
             ).rowcount
             if not changed:

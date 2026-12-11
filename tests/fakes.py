@@ -6,7 +6,7 @@ SQL store, so the fake and the database are held to the same contract.
 
 import threading
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -231,12 +231,15 @@ class MemoryHatStore(HatStore):
         status: MidSelfieStatus,
         decided_by: DecidedBy,
         decided_at: datetime,
+        only_if_status: Sequence[str] | None = None,
     ) -> MidSelfieClaim | None:
         check_claim_fields(status, "skipped", decided_by, decided_at)
         with self._lock:
             for index, claim in enumerate(self._claims):
                 if claim.id != claim_id:
                     continue
+                if only_if_status is not None and claim.status not in only_if_status:
+                    return None
                 decided = replace(
                     claim, status=status, decided_by=decided_by, decided_at=decided_at
                 )

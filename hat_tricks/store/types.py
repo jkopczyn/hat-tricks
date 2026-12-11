@@ -6,6 +6,7 @@ The tests also run against the in-memory fake in tests/fakes.py.
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, NamedTuple, Protocol
@@ -224,10 +225,15 @@ class HatStore(Protocol):
         status: MidSelfieStatus,
         decided_by: DecidedBy,
         decided_at: datetime,
+        only_if_status: Sequence[str] | None = None,
     ) -> MidSelfieClaim | None:
-        """Set a claim's status and return it, or None when there is no such claim.
+        """Set a claim's status and return it, or None when nothing was changed.
 
-        The new status replaces whatever was there. Raises ValueError when a
+        The new status replaces whatever was there. With only_if_status, the
+        claim is changed only while its stored status is one of those given,
+        and the check and the write are one operation, so a decision taken in
+        between is not overwritten. Returns None when there is no claim with
+        this id, or when only_if_status did not hold. Raises ValueError when a
         field is not one of the accepted values.
         """
         ...

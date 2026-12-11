@@ -339,6 +339,50 @@ def test_decides_a_claim(store: HatStore) -> None:
     )
 
 
+def test_only_if_status_decides_a_claim_that_still_has_one_of_those_statuses(
+    store: HatStore,
+) -> None:
+    ada = store.find_or_create_person("Ada")
+    grace = store.find_or_create_person("Grace")
+    store.record_steal(Steal(hat_id="wizard", user_id=ada.id, stolen_at=EARLIER), "Ada")
+    steal_id = store.record_steal(Steal(hat_id="wizard", user_id=grace.id, stolen_at=AT), "Grace")
+    claim_id = record_claim(store, steal_id, ada.id, classifier_verdict="no")
+
+    decided = store.decide_mid_selfie_claim(
+        claim_id,
+        status="confirmed",
+        decided_by="victim",
+        decided_at=AT,
+        only_if_status=("pending", "provisional"),
+    )
+
+    assert decided is not None
+    assert decided.status == "confirmed"
+
+
+def test_only_if_status_leaves_a_claim_whose_status_has_moved_on(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    grace = store.find_or_create_person("Grace")
+    store.record_steal(Steal(hat_id="wizard", user_id=ada.id, stolen_at=EARLIER), "Ada")
+    steal_id = store.record_steal(Steal(hat_id="wizard", user_id=grace.id, stolen_at=AT), "Grace")
+    claim_id = record_claim(store, steal_id, ada.id, classifier_verdict="no")
+    store.decide_mid_selfie_claim(claim_id, status="rejected", decided_by="admin", decided_at=AT)
+
+    refused = store.decide_mid_selfie_claim(
+        claim_id,
+        status="confirmed",
+        decided_by="victim",
+        decided_at=AT,
+        only_if_status=("pending", "provisional"),
+    )
+
+    assert refused is None
+    held = store.get_mid_selfie_claim(claim_id)
+    assert held is not None
+    assert held.status == "rejected"
+    assert held.decided_by == "admin"
+
+
 def test_refuses_a_claim_on_an_unknown_steal_or_victim(store: HatStore) -> None:
     ada = store.find_or_create_person("Ada")
     steal_id = store.record_steal(Steal(hat_id="wizard", user_id=ada.id, stolen_at=AT), "Ada")

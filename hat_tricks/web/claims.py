@@ -37,11 +37,18 @@ def answer(claim_id: str) -> Response:
         flash(CLAIM_GONE)
         return make_response(redirect(PUBLIC_PAGE, code=303))
 
-    hat_tricks.store.decide_mid_selfie_claim(
+    # The status is checked again in the write. The victim's page is built
+    # before they answer, so an admin can settle the claim in between, and the
+    # admin's decision is the one that stands.
+    decided = hat_tricks.store.decide_mid_selfie_claim(
         claim_id,
         status="confirmed" if answered == "yes" else "rejected",
         decided_by="victim",
         decided_at=hat_tricks.clock(),
+        only_if_status=MID_SELFIE_UNANSWERED,
     )
+    if decided is None:
+        flash(CLAIM_GONE)
+        return make_response(redirect(PUBLIC_PAGE, code=303))
     flash(CONFIRMED if answered == "yes" else REJECTED)
     return make_response(redirect(PUBLIC_PAGE, code=303))

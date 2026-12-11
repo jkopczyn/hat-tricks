@@ -71,6 +71,35 @@ def test_a_settled_claim_cannot_be_answered_again(client, store):
     assert flashes(client) == [CLAIM_GONE]
 
 
+def test_an_admin_decision_taken_during_the_answer_is_not_overwritten(client, store, clock):
+    """An admin settles the claim between the route's status check and its write.
+
+    The victim's banner is rendered from a page that was built while the claim
+    was still pending, so this interleaving is what a slow phone looks like.
+    The route must leave the admin's decision alone.
+    """
+    claim_id, _victim, _thief = claim_against(store)
+    read = store.get_mid_selfie_claim
+
+    def read_then_let_the_admin_decide(wanted_id):
+        claim = read(wanted_id)
+        store.decide_mid_selfie_claim(
+            claim_id, status="rejected", decided_by="admin", decided_at=clock.now
+        )
+        return claim
+
+    store.get_mid_selfie_claim = read_then_let_the_admin_decide
+    try:
+        answer(as_victim(client), claim_id, "yes")
+    finally:
+        store.get_mid_selfie_claim = read
+
+    claim = store.get_mid_selfie_claim(claim_id)
+    assert claim.status == "rejected"
+    assert claim.decided_by == "admin"
+    assert flashes(client) == [CLAIM_GONE]
+
+
 def test_an_unknown_claim_and_an_unknown_answer_change_nothing(client, store):
     claim_id, _victim, _thief = claim_against(store)
     victim = as_victim(client)
