@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from hat_tricks.score import Steal
 from hat_tricks.store.schema import (
     SCHEDULE_ROW_ID,
+    hat_bonuses,
     hat_schedule,
     hat_steals,
     hats,
@@ -30,6 +31,7 @@ from hat_tricks.store.schema import (
 )
 from hat_tricks.store.types import (
     NAME_MAX,
+    BonusRow,
     DuplicateHat,
     HatRow,
     LoadedSteals,
@@ -319,6 +321,75 @@ class SqlHatStore:
             recorded_by=row.recorded_by,
             photo_id=row.photo_id,
         )
+
+    def _bonus_query(self):  # type: ignore[no-untyped-def]
+        return (
+            select(
+                hat_bonuses.c.id,
+                hat_bonuses.c.person_id,
+                person.c.name,
+                hat_bonuses.c.points,
+                hat_bonuses.c.reason,
+                hat_bonuses.c.awarded_at,
+                hat_bonuses.c.recorded_by,
+            )
+            .join(person, person.c.id == hat_bonuses.c.person_id)
+            .order_by(
+                hat_bonuses.c.awarded_at.desc(),
+                hat_bonuses.c.created_at.desc(),
+                hat_bonuses.c.id.desc(),
+            )
+        )
+
+    @staticmethod
+    def _bonus_row(row) -> BonusRow:  # type: ignore[no-untyped-def]
+        return BonusRow(
+            id=row.id,
+            person_id=row.person_id,
+            person=row.name,
+            points=row.points,
+            reason=row.reason,
+            awarded_at=row.awarded_at,
+            recorded_by=row.recorded_by,
+        )
+
+    def list_bonuses(self) -> list[BonusRow]:
+        with self.engine.connect() as connection:
+            return [self._bonus_row(row) for row in connection.execute(self._bonus_query())]
+
+    def record_bonus(
+        self,
+        person_id: str,
+        points: int,
+        reason: str,
+        awarded_at: datetime,
+        recorded_by: str | None = None,
+    ) -> str:
+        if awarded_at.tzinfo is None:
+            raise ValueError("awarded_at must be timezone-aware")
+        bonus_id = str(uuid.uuid4())
+        statement = insert(hat_bonuses).values(
+            id=bonus_id,
+            person_id=person_id,
+            points=points,
+            reason=reason,
+            awarded_at=awarded_at,
+            recorded_by=recorded_by,
+            created_at=self._created_at(),
+        )
+        with self._write_engine.begin() as connection:
+            connection.execute(statement)
+        return bonus_id
+
+    def delete_bonus(self, bonus_id: str) -> BonusRow | None:
+        with self._write_engine.begin() as connection:
+            row = connection.execute(
+                self._bonus_query().where(hat_bonuses.c.id == bonus_id)
+            ).one_or_none()
+            if row is None:
+                return None
+            connection.execute(delete(hat_bonuses).where(hat_bonuses.c.id == bonus_id))
+        return self._bonus_row(row)
 
     def load_schedule(self) -> StoredSchedule:
         if self._schedule_override is not None:

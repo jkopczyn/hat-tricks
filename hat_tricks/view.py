@@ -20,7 +20,14 @@ from hat_tricks.schedule import (
     parse_schedule,
     shift_state,
 )
-from hat_tricks.score import LeaderRow, Steal, last_steals, rank_tallies, score_hats
+from hat_tricks.score import (
+    Bonus,
+    LeaderRow,
+    Steal,
+    last_steals,
+    rank_tallies,
+    score_hats,
+)
 from hat_tricks.store.types import StealLogRow, public_name
 from hat_tricks.timeutil import parse_iso_instant, to_iso
 
@@ -121,6 +128,7 @@ def build_hat_tricks_view(
     steals: Sequence[Steal],
     names: Mapping[str, str],
     now: datetime,
+    bonuses: Sequence[Bonus] = (),
     catalog: HatCatalog = BUILTIN_CATALOG,
     on_schedule_error: Callable[[Exception], None] | None = None,
 ) -> HatTricksView:
@@ -138,7 +146,7 @@ def build_hat_tricks_view(
             on_schedule_error(error)
 
     state = shift_state(schedule, now)
-    scores = score_hats(schedule, steals, now, hat_ids=catalog.ids)
+    scores = score_hats(schedule, steals, now, hat_ids=catalog.ids, bonuses=bonuses)
     latest = last_steals(steals, now)
 
     def card(hat_id: HatId) -> HatCardView:

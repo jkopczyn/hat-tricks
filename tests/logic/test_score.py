@@ -6,7 +6,15 @@ from datetime import datetime, timedelta
 
 from hat_tricks.hats import HAT_IDS, HatId
 from hat_tricks.schedule import Schedule, parse_schedule
-from hat_tricks.score import Steal, Tally, last_steals, rank_tallies, score_hats
+from hat_tricks.score import (
+    ADD_HAT_POINTS,
+    Bonus,
+    Steal,
+    Tally,
+    last_steals,
+    rank_tallies,
+    score_hats,
+)
 from tests.logic.decoy_fixture import DECOY_JSON
 
 
@@ -307,6 +315,44 @@ class TestLastSteals:
         )
         assert result["wizard"].user_id == "b"
         assert result["wizard"].stolen_at == at("11:00:30")
+
+
+class TestBonuses:
+    def test_adds_bonus_points_to_the_overall_table_without_a_steal(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [],
+            at("12:30:00"),
+            grace=NO_GRACE,
+            bonuses=[Bonus(user_id="a", points=ADD_HAT_POINTS, awarded_at=at("10:00:00"))],
+        )
+        assert scores.overall == [Tally(user_id="a", steals=0, points=5)]
+        for rows in scores.by_hat.values():
+            assert rows == []
+
+    def test_adds_bonus_points_to_a_thief_who_already_has_some(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [steal("wizard", "a", at("10:30:00"))],
+            at("10:45:00"),
+            grace=NO_GRACE,
+            bonuses=[Bonus(user_id="a", points=ADD_HAT_POINTS, awarded_at=at("10:00:00"))],
+        )
+        assert scores.overall == [Tally(user_id="a", steals=1, points=10)]
+        assert scores.by_hat["wizard"] == [Tally(user_id="a", steals=1, points=5)]
+
+    def test_ignores_a_bonus_awarded_after_now(self) -> None:
+        scores = score_hats(
+            SCHEDULE,
+            [],
+            at("10:45:00"),
+            grace=NO_GRACE,
+            bonuses=[Bonus(user_id="a", points=ADD_HAT_POINTS, awarded_at=at("11:00:00"))],
+        )
+        assert scores.overall == []
+
+    def test_adds_a_hat_bonus_the_same_size_as_a_theft(self) -> None:
+        assert ADD_HAT_POINTS == 5
 
 
 class TestTheDecoyWeekend:

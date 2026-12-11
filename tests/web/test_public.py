@@ -1,6 +1,7 @@
 """The public page at /."""
 
 import json
+import re
 from urllib.parse import urlencode
 
 from hat_tricks.hats import HATS
@@ -276,3 +277,23 @@ def test_scores_a_hat_added_mid_game_on_its_own_board(client, store, sombrero):
 
     boards = html.index("Leaderboards")
     assert SOMBRERO_NAME in html[boards:]
+
+
+def test_overall_board_counts_a_bonus_for_someone_with_no_steals(client, store, schedule):
+    adder = store.find_or_create_person("Grace")
+    store.record_bonus(
+        person_id=adder.id,
+        points=5,
+        reason="Added the Woven sombrero",
+        awarded_at=pacific("2020-01-01T10:05:00"),
+        recorded_by="admin",
+    )
+
+    html = page(client)
+
+    overall = html.index("Overall")
+    row = html.index("Grace", overall)
+    assert "Grace" in html
+    # The bonus is in the points column and counts as no steal.
+    assert re.search(r'Grace</td>\s*<td class="board-number">0</td>', html[row - 40 :])
+    assert "Added the Woven sombrero" not in html

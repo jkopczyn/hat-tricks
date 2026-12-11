@@ -145,6 +145,28 @@ class HatStore(Protocol):
         """
         ...
 
+    def list_bonuses(self) -> list[BonusRow]:
+        """Every bonus, newest first: awarded_at, created_at, then id."""
+        ...
+
+    def record_bonus(
+        self,
+        person_id: str,
+        points: int,
+        reason: str,
+        awarded_at: datetime,
+        recorded_by: str | None = None,
+    ) -> str:
+        """Award points to a person and return the new bonus id.
+
+        Raises ValueError when awarded_at is naive or there is no such person.
+        """
+        ...
+
+    def delete_bonus(self, bonus_id: str) -> BonusRow | None:
+        """Delete a bonus and return the deleted row, or None if there was none."""
+        ...
+
     def load_steals(self) -> LoadedSteals:
         """Every recorded theft, oldest first, with the thieves' public names."""
         ...

@@ -18,6 +18,7 @@ from hat_tricks.score import Steal
 from hat_tricks.store.types import (
     BUILTIN_HAT_ROWS,
     NAME_MAX,
+    BonusRow,
     HatRow,
     HatStore,
     LoadedSteals,
@@ -40,6 +41,13 @@ class _Record:
     seq: int
 
 
+@dataclass
+class _BonusRecord:
+    row: BonusRow
+    created_at: datetime
+    seq: int
+
+
 class MemoryHatStore(HatStore):
     """A HatStore kept in lists, with switches that make operations fail."""
 
@@ -53,6 +61,7 @@ class MemoryHatStore(HatStore):
         self._people: list[Person] = list(people)
         self._records: list[_Record] = []
         self._hats: list[HatRow] = []
+        self._bonuses: list[_BonusRecord] = []
         self._seq = 0
         self._schedule_override = schedule_override
         self._schedule_raw: str | None = None
@@ -60,6 +69,7 @@ class MemoryHatStore(HatStore):
         self._clock = clock
         self.fail_load_schedule = False
         self.fail_list_hats = False
+        self.fail_record_bonus = False
         self.fail_add_hat = False
         self.fail_find_or_create = False
         self.fail_record_steal = False
@@ -155,6 +165,52 @@ class MemoryHatStore(HatStore):
             for index, record in enumerate(self._records):
                 if record.row.id == steal_id:
                     del self._records[index]
+                    return record.row
+            return None
+
+    def list_bonuses(self) -> list[BonusRow]:
+        with self._lock:
+            records = sorted(
+                self._bonuses,
+                key=lambda record: (record.row.awarded_at, record.created_at, record.row.id),
+                reverse=True,
+            )
+            return [record.row for record in records]
+
+    def record_bonus(
+        self,
+        person_id: str,
+        points: int,
+        reason: str,
+        awarded_at: datetime,
+        recorded_by: str | None = None,
+    ) -> str:
+        if self.fail_record_bonus:
+            raise RuntimeError("store down")
+        if awarded_at.tzinfo is None:
+            raise ValueError("awarded_at must be timezone-aware")
+        with self._lock:
+            person = next((found for found in self._people if found.id == person_id), None)
+            if person is None:
+                raise ValueError(f"no person with id {person_id!r}")
+            self._seq += 1
+            row = BonusRow(
+                id=str(uuid.uuid4()),
+                person_id=person_id,
+                person=person.name,
+                points=points,
+                reason=reason,
+                awarded_at=awarded_at,
+                recorded_by=recorded_by,
+            )
+            self._bonuses.append(_BonusRecord(row=row, created_at=self._clock(), seq=self._seq))
+            return row.id
+
+    def delete_bonus(self, bonus_id: str) -> BonusRow | None:
+        with self._lock:
+            for index, record in enumerate(self._bonuses):
+                if record.row.id == bonus_id:
+                    del self._bonuses[index]
                     return record.row
             return None
 

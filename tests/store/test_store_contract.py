@@ -29,6 +29,7 @@ def test_is_empty_when_the_database_is_new(store: HatStore) -> None:
     assert store.list_people() == []
     assert store.load_schedule() == StoredSchedule(raw=None, version=0)
     assert [row.id for row in store.list_hats()] == list(HAT_IDS)
+    assert store.list_bonuses() == []
 
 
 def test_creates_the_file_and_its_directory_on_the_first_write(backend: Backend) -> None:
@@ -221,3 +222,52 @@ def test_records_a_steal_of_an_added_hat(store: HatStore) -> None:
     store.record_steal(Steal(hat_id=hat.id, user_id=thief.id, stolen_at=AT), "admin")
     assert [row.hat_id for row in store.list_steal_log()] == [hat.id]
     assert [steal.hat_id for steal in store.load_steals().steals] == [hat.id]
+
+
+def test_records_lists_and_deletes_a_bonus(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    bonus_id = store.record_bonus(
+        person_id=ada.id,
+        points=5,
+        reason="Added the Woven sombrero",
+        awarded_at=AT,
+        recorded_by="admin",
+    )
+
+    (row,) = store.list_bonuses()
+    assert row.id == bonus_id
+    assert row.person_id == ada.id
+    assert row.person == "Ada"
+    assert row.points == 5
+    assert row.reason == "Added the Woven sombrero"
+    assert row.awarded_at == AT
+    assert row.awarded_at.utcoffset().total_seconds() == 0
+    assert row.recorded_by == "admin"
+
+    assert store.delete_bonus(bonus_id) == row
+    assert store.list_bonuses() == []
+    assert store.delete_bonus(bonus_id) is None
+
+
+def test_lists_bonuses_newest_first(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    older = store.record_bonus(
+        person_id=ada.id, points=5, reason="first", awarded_at=EARLIER, recorded_by="admin"
+    )
+    newer = store.record_bonus(
+        person_id=ada.id, points=5, reason="second", awarded_at=AT, recorded_by="admin"
+    )
+    assert [row.id for row in store.list_bonuses()] == [newer, older]
+
+
+def test_refuses_a_bonus_with_a_naive_awarded_at(store: HatStore) -> None:
+    ada = store.find_or_create_person("Ada")
+    with pytest.raises(ValueError):
+        store.record_bonus(
+            person_id=ada.id,
+            points=5,
+            reason="Added a hat",
+            awarded_at=AT.replace(tzinfo=None),
+            recorded_by="admin",
+        )
+    assert store.list_bonuses() == []

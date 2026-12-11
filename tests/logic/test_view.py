@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from hat_tricks.hats import HAT_IDS
-from hat_tricks.score import LeaderRow, Steal
+from hat_tricks.score import ADD_HAT_POINTS, Bonus, LeaderRow, Steal
 from hat_tricks.store.types import StealLogRow
 from hat_tricks.timeutil import to_iso
 from hat_tricks.view import (
@@ -109,6 +109,7 @@ def build(
     raw_schedule: object = _UNSET,
     steals: Sequence[Steal] | None = None,
     names: Mapping[str, str] | None = None,
+    bonuses: Sequence[Bonus] = (),
     on_schedule_error: list[Exception] | None = None,
 ) -> HatTricksView:
     return build_hat_tricks_view(
@@ -116,8 +117,26 @@ def build(
         steals=steals if steals is not None else [WIZARD_STEAL],
         names=names if names is not None else NAMES,
         now=now,
+        bonuses=bonuses,
         on_schedule_error=None if on_schedule_error is None else on_schedule_error.append,
     )
+
+
+class TestBonusesInTheView:
+    def test_puts_a_bonus_on_the_overall_board_only(self) -> None:
+        view = build(
+            at("10:30"),
+            names={"u1": "Ada", "u2": "Grace"},
+            bonuses=[Bonus(user_id="u2", points=ADD_HAT_POINTS, awarded_at=at("10:00"))],
+        )
+        assert view.overall == (
+            LeaderRow(rank=1, user_id="u1", name="Ada", steals=1, points=5),
+            # Equal points, fewer steals: the bonus does not tie with a theft.
+            LeaderRow(rank=2, user_id="u2", name="Grace", steals=0, points=5),
+        )
+        assert view.per_hat[0].rows == (
+            LeaderRow(rank=1, user_id="u1", name="Ada", steals=1, points=5),
+        )
 
 
 class TestBuildHatTricksView:

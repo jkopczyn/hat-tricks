@@ -102,6 +102,23 @@ hats = Table(
     Column("added_at", UtcDateTime, nullable=False),
 )
 
+hat_bonuses = Table(
+    "hat_bonuses",
+    metadata,
+    Column("id", String(UUID_LENGTH), primary_key=True),
+    Column(
+        "person_id",
+        String(UUID_LENGTH),
+        ForeignKey("person.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("points", Integer, nullable=False),
+    Column("reason", Text, nullable=False),
+    Column("awarded_at", UtcDateTime, nullable=False),
+    Column("recorded_by", Text, nullable=True),
+    Column("created_at", UtcDateTime, nullable=False),
+)
+
 hat_schedule = Table(
     "hat_schedule",
     metadata,
