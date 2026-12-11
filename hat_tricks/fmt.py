@@ -4,7 +4,7 @@ The labels are built by hand rather than through a locale formatter, so the
 output does not depend on the system locale or on the installed ICU version.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from hat_tricks.timeutil import PACIFIC, parse_iso_instant
 
@@ -41,3 +41,15 @@ def format_shift_time(at: datetime | str) -> str:
 def format_clock_time(at: datetime | str) -> str:
     """A clock label in Pacific time, with seconds, like Sat 3:45:07 PM."""
     return _label(at, seconds=True)
+
+
+def format_hold_length(length: timedelta) -> str:
+    """How long a hold lasted, like 2h 05m, or 45m under an hour.
+
+    Seconds are dropped rather than rounded. A length of zero or less reads 0m.
+    """
+    minutes = max(int(length.total_seconds()) // 60, 0)
+    hours, remainder = divmod(minutes, 60)
+    if hours == 0:
+        return f"{remainder}m"
+    return f"{hours}h {remainder:02d}m"

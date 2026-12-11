@@ -32,6 +32,14 @@ class HatScores:
 
 
 @dataclass(frozen=True)
+class Hold:
+    """One player's longest continuous hold of one hat."""
+
+    user_id: str
+    length: timedelta
+
+
+@dataclass(frozen=True)
 class LeaderRow:
     rank: int
     user_id: str
@@ -173,3 +181,27 @@ def last_steals(steals: Sequence[Steal], now: datetime) -> dict[HatId, Steal]:
         if held is None or steal.stolen_at >= held.stolen_at:
             latest[steal.hat_id] = steal
     return latest
+
+
+def longest_holds(steals: Sequence[Steal], hat_id: HatId, now: datetime) -> list[Hold]:
+    """Each player's longest continuous hold of this hat, longest first.
+
+    A hold runs from a steal to the next steal of the same hat, or to now for
+    the current holder, so the current holder's hold grows as the page
+    refreshes. Holds are elapsed time; shift changes inside one do not split
+    it. Players whose longest holds are equal keep the order of their steals.
+    """
+    hat_steals = _sorted_steals_up_to(steals, hat_id, now)
+
+    longest: dict[str, timedelta] = {}
+    for index, steal in enumerate(hat_steals):
+        is_last = index == len(hat_steals) - 1
+        ends_at = now if is_last else hat_steals[index + 1].stolen_at
+        length = ends_at - steal.stolen_at
+        held = longest.get(steal.user_id)
+        if held is None or length > held:
+            longest[steal.user_id] = length
+
+    holds = [Hold(user_id=user_id, length=length) for user_id, length in longest.items()]
+    holds.sort(key=lambda hold: hold.length, reverse=True)
+    return holds
