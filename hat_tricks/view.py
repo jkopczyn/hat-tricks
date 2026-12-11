@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from hat_tricks.fmt import format_clock_time, format_shift_time
+from hat_tricks.fmt import format_clock_time, format_hold_length, format_shift_time
 from hat_tricks.hats import HAT_IDS, HatId, hat_by_id, is_hat_id
 from hat_tricks.schedule import (
     OnState,
@@ -20,7 +20,14 @@ from hat_tricks.schedule import (
     parse_schedule,
     shift_state,
 )
-from hat_tricks.score import LeaderRow, Steal, last_steals, rank_tallies, score_hats
+from hat_tricks.score import (
+    LeaderRow,
+    Steal,
+    last_steals,
+    longest_holds,
+    rank_tallies,
+    score_hats,
+)
 from hat_tricks.store.types import StealLogRow, public_name
 from hat_tricks.timeutil import parse_iso_instant, to_iso
 
@@ -73,10 +80,27 @@ StateView = OnView | OffView | DoneView | StandingView
 
 
 @dataclass(frozen=True)
+class HoldRow:
+    user_id: str
+    name: str
+    length_label: str  # format_hold_length of the hold
+
+
+@dataclass(frozen=True)
 class PerHatBoard:
     id: HatId
     name: str
     rows: tuple[LeaderRow, ...]
+    holds: tuple[HoldRow, ...] = ()
+
+
+@dataclass(frozen=True)
+class RecordBoard:
+    """One hat that is not on shift, with the top row of its leaderboard."""
+
+    id: HatId
+    name: str
+    rows: tuple[LeaderRow, ...]  # the tied first-rank rows, or empty for no steals
 
 
 @dataclass(frozen=True)
@@ -86,6 +110,7 @@ class HatTricksView:
     state: StateView
     overall: tuple[LeaderRow, ...]
     per_hat: tuple[PerHatBoard, ...]
+    records: tuple[RecordBoard, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -113,6 +138,7 @@ class PreviewOverrides:
 
 
 RECENT_STEALS_LIMIT = 12
+LONGEST_HOLDS_LIMIT = 3
 
 
 def build_hat_tricks_view(
@@ -158,26 +184,48 @@ def build_hat_tricks_view(
             ),
         )
 
+    def board(hat_id: HatId) -> PerHatBoard:
+        return PerHatBoard(
+            id=hat_id,
+            name=hat_by_id(hat_id).name,
+            rows=tuple(rank_tallies(scores.by_hat[hat_id], names)),
+            holds=tuple(
+                HoldRow(
+                    user_id=hold.user_id,
+                    name=names.get(hold.user_id, "Unknown"),
+                    length_label=format_hold_length(hold.length),
+                )
+                for hold in longest_holds(steals, hat_id, now)[:LONGEST_HOLDS_LIMIT]
+            ),
+        )
+
+    def record(hat_id: HatId) -> RecordBoard:
+        rows = rank_tallies(scores.by_hat[hat_id], names)
+        return RecordBoard(
+            id=hat_id,
+            name=hat_by_id(hat_id).name,
+            rows=tuple(row for row in rows if row.rank == 1),
+        )
+
+    # Record holders name the hats that are not on shift. The off state names
+    # no hat at all, and the done state already has every hat's leaderboard.
     if isinstance(state, OnState | StandingState):
         visible: tuple[HatId, ...] = state.hats
+        records = tuple(record(hat_id) for hat_id in HAT_IDS if hat_id not in visible)
     elif state.kind == "done":
         visible = HAT_IDS
+        records = ()
     else:
         visible = ()
+        records = ()
 
     return HatTricksView(
         now_iso=to_iso(now),
         now_label=format_clock_time(now),
         state=_build_state_view(state, card),
         overall=tuple(rank_tallies(scores.overall, names)),
-        per_hat=tuple(
-            PerHatBoard(
-                id=hat_id,
-                name=hat_by_id(hat_id).name,
-                rows=tuple(rank_tallies(scores.by_hat[hat_id], names)),
-            )
-            for hat_id in visible
-        ),
+        per_hat=tuple(board(hat_id) for hat_id in visible),
+        records=records,
     )
 
 
