@@ -136,6 +136,70 @@ def test_lists_people_sorted_by_name(store: HatStore) -> None:
     assert [person.name for person in store.list_people()] == ["Ada", "bob", "zoe"]
 
 
+def test_merges_one_player_into_another(store: HatStore) -> None:
+    away = store.find_or_create_person("Adaa")
+    keep = store.find_or_create_person("Ada")
+    store.record_steal(Steal(hat_id="wizard", user_id=away.id, stolen_at=EARLIER), "admin")
+    store.record_steal(Steal(hat_id="crown", user_id=keep.id, stolen_at=AT), "admin")
+
+    store.merge_people(away.id, keep.id)
+
+    steals, names = store.load_steals()
+    assert [steal.user_id for steal in steals] == [keep.id, keep.id]
+    assert away.id not in names
+    assert names == {keep.id: "Ada"}
+    assert [(person.id, person.name) for person in store.list_people()] == [(keep.id, "Ada")]
+    log = store.list_steal_log()
+    assert {row.person_id for row in log} == {keep.id}
+    assert {row.thief for row in log} == {"Ada"}
+
+
+def test_merges_a_player_who_has_no_steals(store: HatStore) -> None:
+    away = store.find_or_create_person("Adaa")
+    keep = store.find_or_create_person("Ada")
+    store.record_steal(Steal(hat_id="wizard", user_id=keep.id, stolen_at=AT), "admin")
+
+    store.merge_people(away.id, keep.id)
+
+    assert [person.id for person in store.list_people()] == [keep.id]
+    assert [row.person_id for row in store.list_steal_log()] == [keep.id]
+
+
+def test_a_merged_away_spelling_can_be_used_again(store: HatStore) -> None:
+    away = store.find_or_create_person("Adaa")
+    keep = store.find_or_create_person("Ada")
+    store.merge_people(away.id, keep.id)
+
+    again = store.find_or_create_person("Adaa")
+
+    assert again.id != away.id
+    assert {person.name for person in store.list_people()} == {"Ada", "Adaa"}
+
+
+def test_merging_a_player_into_itself_is_refused(store: HatStore) -> None:
+    person = store.find_or_create_person("Ada")
+    store.record_steal(Steal(hat_id="wizard", user_id=person.id, stolen_at=AT), "admin")
+
+    with pytest.raises(ValueError):
+        store.merge_people(person.id, person.id)
+
+    assert [found.id for found in store.list_people()] == [person.id]
+    assert len(store.list_steal_log()) == 1
+
+
+def test_merging_an_unknown_id_raises(store: HatStore) -> None:
+    person = store.find_or_create_person("Ada")
+    store.record_steal(Steal(hat_id="wizard", user_id=person.id, stolen_at=AT), "admin")
+    missing = str(uuid.uuid4())
+
+    for from_id, into_id in ((missing, person.id), (person.id, missing)):
+        with pytest.raises(ValueError):
+            store.merge_people(from_id, into_id)
+
+    assert [found.id for found in store.list_people()] == [person.id]
+    assert [row.person_id for row in store.list_steal_log()] == [person.id]
+
+
 def test_returns_aware_utc_datetimes(store: HatStore) -> None:
     thief = store.find_or_create_person("Ada")
     store.record_steal(Steal(hat_id="wizard", user_id=thief.id, stolen_at=AT), "admin")

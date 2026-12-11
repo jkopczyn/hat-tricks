@@ -228,6 +228,25 @@ class GcsJsonHatStore:
 
         return self._write(change)
 
+    def merge_people(self, from_id: str, into_id: str) -> None:
+        if from_id == into_id:
+            raise ValueError("a person cannot be merged into itself")
+
+        def change(data: Data) -> tuple[None, bool]:
+            ids = {row["id"] for row in data["people"]}
+            for person_id in (from_id, into_id):
+                if person_id not in ids:
+                    raise ValueError(f"no person with id {person_id!r}")
+            # Both edits are made to the copy this attempt downloaded, and the
+            # whole copy goes up in one conditional upload.
+            for steal in data["steals"]:
+                if steal["person_id"] == from_id:
+                    steal["person_id"] = into_id
+            data["people"] = [row for row in data["people"] if row["id"] != from_id]
+            return None, True
+
+        self._write(change)
+
     def record_steal(self, steal: Steal, recorded_by: str, photo_id: str | None = None) -> str:
         if steal.stolen_at.tzinfo is None:
             raise ValueError("stolen_at must be timezone-aware")

@@ -7,7 +7,7 @@ SQL store, so the fake and the database are held to the same contract.
 import threading
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -98,6 +98,20 @@ class MemoryHatStore(HatStore):
             person = Person(id=str(uuid.uuid4()), name=normalized)
             self._people.append(person)
             return person
+
+    def merge_people(self, from_id: str, into_id: str) -> None:
+        if from_id == into_id:
+            raise ValueError("a person cannot be merged into itself")
+        with self._lock:
+            by_id = {person.id: person for person in self._people}
+            for person_id in (from_id, into_id):
+                if person_id not in by_id:
+                    raise ValueError(f"no person with id {person_id!r}")
+            keep = by_id[into_id]
+            for record in self._records:
+                if record.row.person_id == from_id:
+                    record.row = replace(record.row, person_id=into_id, thief=keep.name)
+            self._people = [person for person in self._people if person.id != from_id]
 
     def record_steal(self, steal: Steal, recorded_by: str, photo_id: str | None = None) -> str:
         if self.fail_record_steal:

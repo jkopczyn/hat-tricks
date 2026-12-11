@@ -83,6 +83,20 @@ class HatStore(Protocol):
         """
         ...
 
+    def merge_people(self, from_id: str, into_id: str) -> None:
+        """Move every steal of from_id to into_id and delete the from_id row.
+
+        into_id keeps its display name. Raises ValueError when the two ids are
+        the same or when either person does not exist, and in both cases
+        changes nothing. The whole move is one atomic write, so a reader never
+        sees the steals reassigned without the row removed, or the other way
+        round.
+
+        The merged-away name key is freed, so a later report of that spelling
+        creates a new person.
+        """
+        ...
+
     def record_steal(self, steal: Steal, recorded_by: str, photo_id: str | None = None) -> str:
         """Record a theft and return the new steal id."""
         ...
