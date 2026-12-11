@@ -6,8 +6,8 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from hat_tricks.hats import HAT_IDS
-from hat_tricks.score import LeaderRow, Steal
-from hat_tricks.store.types import StealLogRow
+from hat_tricks.score import MID_SELFIE_POINTS, LeaderRow, MidSelfieScore, Steal
+from hat_tricks.store.types import MidSelfieClaim, StealLogRow
 from hat_tricks.timeutil import to_iso
 from hat_tricks.view import (
     HatTricksView,
@@ -15,7 +15,9 @@ from hat_tricks.view import (
     PreviewData,
     PreviewOverrides,
     build_hat_tricks_view,
+    build_mid_selfie_banners,
     build_recent_steals,
+    mid_selfie_scores,
     preview_overrides,
     view_to_json,
 )
@@ -590,3 +592,100 @@ class TestHoldsAfterTheWeekend:
         assert view.state.kind == "standing"
         tricorn = next(board for board in view.per_hat if board.id == "tricorn")
         assert tricorn.holds == (HoldRow(user_id="u1", name="Ada", length_label="4h 55m"),)
+
+
+def claim(
+    claim_id: str,
+    steal_id: str,
+    *,
+    victim: str | None = "victim",
+    status: str = "pending",
+) -> MidSelfieClaim:
+    return MidSelfieClaim(
+        id=claim_id,
+        steal_id=steal_id,
+        victim_person_id=victim,
+        status=status,  # type: ignore[arg-type]
+        classifier_verdict="skipped",
+        decided_by="gate",
+        decided_at=at("10:30"),
+    )
+
+
+class TestMidSelfieScores:
+    def test_takes_the_hat_and_thief_from_the_steal_log(self) -> None:
+        rows = [log_row("s1", "crown", stolen_at=at("10:20"))]
+
+        scores = mid_selfie_scores([claim("c1", "s1", status="confirmed")], rows)
+
+        assert scores == (
+            MidSelfieScore(
+                hat_id="crown", user_id="p-s1", stolen_at=at("10:20"), status="confirmed"
+            ),
+        )
+
+    def test_leaves_out_a_claim_whose_steal_is_gone(self) -> None:
+        assert mid_selfie_scores([claim("c1", "missing")], [log_row("s1")]) == ()
+
+
+class TestMidSelfieBanners:
+    def test_asks_the_victim_about_an_unanswered_claim(self) -> None:
+        rows = [log_row("s1", "crown", thief="Grace")]
+
+        banners = build_mid_selfie_banners([claim("c1", "s1")], rows, "victim")
+
+        assert len(banners) == 1
+        assert banners[0].claim_id == "c1"
+        assert banners[0].thief == "Grace"
+        assert banners[0].hat_name == "Spiked crown"
+        assert (
+            banners[0].question
+            == "Did Grace take the Spiked crown while you were taking your selfie?"
+        )
+
+    def test_asks_about_a_provisional_claim_too(self) -> None:
+        banners = build_mid_selfie_banners(
+            [claim("c1", "s1", status="provisional")], [log_row("s1")], "victim"
+        )
+        assert [banner.claim_id for banner in banners] == ["c1"]
+
+    def test_says_nothing_to_anyone_else(self) -> None:
+        rows = [log_row("s1")]
+        claims = [claim("c1", "s1")]
+
+        assert build_mid_selfie_banners(claims, rows, None) == ()
+        assert build_mid_selfie_banners(claims, rows, "someone-else") == ()
+
+    def test_says_nothing_about_a_settled_claim(self) -> None:
+        rows = [log_row("s1")]
+        for status in ("confirmed", "rejected", "rejected_gate"):
+            claims = [claim("c1", "s1", status=status)]
+            assert build_mid_selfie_banners(claims, rows, "victim") == ()
+
+    def test_keeps_the_order_of_the_claims(self) -> None:
+        rows = [log_row("s1"), log_row("s2")]
+        claims = [claim("c2", "s2"), claim("c1", "s1")]
+
+        banners = build_mid_selfie_banners(claims, rows, "victim")
+
+        assert [banner.claim_id for banner in banners] == ["c2", "c1"]
+
+
+def test_the_view_scores_the_mid_selfie_claims() -> None:
+    steals = [Steal(hat_id="wizard", user_id="p-s1", stolen_at=at("10:05"))]
+    rows = [log_row("s1", "wizard", stolen_at=at("10:05"))]
+    claims = mid_selfie_scores([claim("c1", "s1", status="confirmed")], rows)
+
+    view = build_hat_tricks_view(
+        raw_schedule=RAW_SCHEDULE,
+        steals=steals,
+        names={"p-s1": "Ada"},
+        now=at("10:30"),
+        claims=claims,
+    )
+    without = build_hat_tricks_view(
+        raw_schedule=RAW_SCHEDULE, steals=steals, names={"p-s1": "Ada"}, now=at("10:30")
+    )
+
+    assert view.overall[0].points == without.overall[0].points + MID_SELFIE_POINTS
+    assert view.overall[0].steals == without.overall[0].steals

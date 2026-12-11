@@ -48,7 +48,21 @@ class LeaderRow:
     points: int
 
 
+@dataclass(frozen=True)
+class MidSelfieScore:
+    """A mid-selfie claim as scoring sees it: whose, which hat, and its status."""
+
+    hat_id: HatId
+    user_id: str
+    stolen_at: datetime  # the steal the claim is on
+    status: str
+
+
 THEFT_POINTS = 5
+MID_SELFIE_POINTS = 2
+# A claim counts while the classifier has said yes (provisional) and once the
+# victim or an admin has agreed (confirmed). Nothing else scores.
+MID_SELFIE_SCORED: tuple[str, ...] = ("provisional", "confirmed")
 DEFAULT_GRACE = timedelta(seconds=60)
 
 
@@ -110,8 +124,13 @@ def score_hats(
     now: datetime,
     *,
     grace: timedelta = DEFAULT_GRACE,
+    claims: Sequence[MidSelfieScore] = (),
 ) -> HatScores:
-    """Theft points plus one point per shift change the thief held through."""
+    """Theft points plus one point per shift change the thief held through.
+
+    A mid-selfie claim that counts adds MID_SELFIE_POINTS and no steal, to the
+    overall board and to that hat's board.
+    """
     changes = shift_changes_between(
         schedule, _EARLIEST, now, from_bound="closed", to_bound="closed"
     )
@@ -138,6 +157,14 @@ def score_hats(
             points = THEFT_POINTS + _holding_points(held)
             book.add(steal.user_id, 1, points)
             overall.add(steal.user_id, 1, points)
+
+        for claim in claims:
+            if claim.hat_id != hat_id or claim.status not in MID_SELFIE_SCORED:
+                continue
+            if claim.stolen_at > now:
+                continue
+            book.add(claim.user_id, 0, MID_SELFIE_POINTS)
+            overall.add(claim.user_id, 0, MID_SELFIE_POINTS)
 
         by_hat[hat_id] = book.list()
 
