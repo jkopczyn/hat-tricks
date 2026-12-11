@@ -729,3 +729,46 @@ section {
   font-family: var(--font-mono);
   color: var(--ink-70);
 }
+
+/* ---------- The mid-selfie claim: the report box and the victim's banner ---------- */
+
+.checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+.checkbox-row input {
+  margin-top: 0.2rem;
+  width: 1.1rem;
+  height: 1.1rem;
+  flex: none;
+}
+
+.checkbox-label {
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  color: var(--ink-80);
+}
+
+.claim-banner {
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--meeple);
+  border-radius: 0.75rem;
+  background: #fff;
+  padding: 1rem 1.25rem;
+  margin-bottom: 1rem;
+}
+
+.claim-question {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+  line-height: 1.5rem;
+  font-weight: 500;
+}
+
+.claim-answers {
+  display: flex;
+  gap: 0.5rem;
+}

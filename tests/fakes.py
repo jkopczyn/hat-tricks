@@ -13,6 +13,7 @@ from typing import Any
 
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
+from hat_tricks.classifier import SelfieVerdict
 from hat_tricks.photos.types import PhotoStore, is_photo_id, new_photo_id
 from hat_tricks.score import Steal
 from hat_tricks.store.types import (
@@ -384,3 +385,27 @@ class FakeGcsBlob:
             client._next_generation += 1
             client.objects[self._key()] = FakeGcsObject(payload, generation, content_type)
         self.generation = generation
+
+
+class FakeSelfieClassifier:
+    """A SelfieClassifier that answers whatever the test set.
+
+    .calls records every request, and .error, when set, is raised instead of
+    answering.
+    """
+
+    def __init__(self, verdict: str = "yes", reason: str = "a hand is on the hat") -> None:
+        self.verdict = verdict
+        self.reason = reason
+        self.error: Exception | None = None
+        self.calls: list[dict[str, Any]] = []
+
+    def classify(
+        self, *, victim_photo: bytes, thief_photo: bytes | None, hat_name: str
+    ) -> SelfieVerdict:
+        self.calls.append(
+            {"victim_photo": victim_photo, "thief_photo": thief_photo, "hat_name": hat_name}
+        )
+        if self.error is not None:
+            raise self.error
+        return SelfieVerdict(verdict=self.verdict, reason=self.reason)  # type: ignore[arg-type]
