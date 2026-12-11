@@ -26,12 +26,24 @@ def page(client, **params):
     return response.get_data(as_text=True)
 
 
-def without_recent_steals(html):
-    """The page with the recent steals section cut out."""
-    marker = '<section class="section" id="recent-steals">'
-    start = html.index(marker)
-    end = html.index("</section>", start) + len("</section>")
-    return html[:start] + html[end:]
+def section(html, section_id):
+    """The one section of the page with this id."""
+    start = html.index(f'id="{section_id}"')
+    return html[start : html.index("</section>", start)]
+
+
+def without_sections(html, *section_ids):
+    """The page with these sections cut out."""
+    for section_id in section_ids:
+        start = html.rindex("<section", 0, html.index(f'id="{section_id}"'))
+        end = html.index("</section>", start) + len("</section>")
+        html = html[:start] + html[end:]
+    return html
+
+
+def without_the_hat_naming_sections(html):
+    """The page without the two sections that name a hat that is off shift."""
+    return without_sections(html, "recent-steals", "record-holders")
 
 
 def assert_no_hats(html, hat_ids=None):
@@ -59,7 +71,7 @@ def test_renders_the_on_shift_hat_and_clock(client, store, schedule, clock):
 def test_page_keeps_hats_that_are_not_on_shift_out_of_the_on_state_page(client, store, schedule):
     add_steal(store, "wizard", "Ada", pacific("2020-01-01T10:05:00"))
 
-    html = page(client)
+    html = without_the_hat_naming_sections(page(client))
 
     assert_no_hats(html, {"crown", "fuzzy", "tricorn", "saucer", "slouch"})
 
@@ -95,13 +107,58 @@ def test_page_never_contains_other_shift_boundaries(client, schedule):
         assert forbidden not in html, forbidden
 
 
-def test_recent_steals_are_the_only_place_an_off_shift_hat_appears(client, store, schedule):
+def test_recent_steals_and_record_holders_are_the_only_places_an_off_shift_hat_appears(
+    client, store, schedule
+):
     add_steal(store, "crown", "Ada", pacific("2020-01-01T10:10:00"))
 
     html = page(client)
 
     assert "Spiked crown" in html
-    assert_no_hats(without_recent_steals(html), {"crown"})
+    assert_no_hats(without_the_hat_naming_sections(html), {"crown"})
+
+
+def test_shows_the_longest_holds_under_an_on_shift_leaderboard(client, store, schedule, clock):
+    add_steal(store, "wizard", "Ada", pacific("2020-01-01T09:45:00"))
+    add_steal(store, "wizard", "Bo", pacific("2020-01-01T10:25:00"))
+
+    boards = section(page(client), "leaderboards")
+
+    assert "Longest holds" in boards
+    assert "40m" in boards  # Ada, 9:45 to 10:25
+    assert "5m" in boards  # Bo, 10:25 to the 10:30 clock
+
+
+def test_shows_record_holders_for_the_hats_that_are_not_on_shift(client, store, schedule):
+    add_steal(store, "crown", "Ada", pacific("2020-01-01T09:00:00"))
+    add_steal(store, "crown", "Bo", pacific("2020-01-01T10:10:00"))
+
+    records = section(page(client), "record-holders")
+
+    assert "Record holders" in records
+    assert "Spiked crown" in records
+    assert "Ada" in records  # Ada held the crown through the 10:00 change
+    assert "Bo" not in records
+    assert "Wizard hat" not in records  # the wizard is on shift
+    assert "no steals yet" in records  # the other four hats
+
+
+def test_record_holders_name_no_time_or_shift(client, store, schedule):
+    add_steal(store, "crown", "Ada", pacific("2020-01-01T09:00:00"))
+
+    records = section(page(client), "record-holders")
+
+    for forbidden in ("AM", "PM", "2020-01-01T", "19:00"):
+        assert forbidden not in records, forbidden
+
+
+def test_hides_the_record_holders_section_when_no_hat_is_on_shift(client, schedule, clock):
+    clock.set(pacific("2020-01-01T09:30:00"))
+
+    html = page(client)
+
+    assert "Record holders" not in html
+    assert_no_hats(html)
 
 
 def test_shows_the_off_state_message(client, schedule, clock):
@@ -131,7 +188,10 @@ def test_shows_the_standing_tricorn_when_no_schedule_is_posted(client):
 
     assert "Pirate tricorn" in html
     assert "No shift schedule is posted, so this hat can be stolen at any time." in html
-    assert_no_hats(html, {"wizard", "saucer", "fuzzy", "slouch", "crown"})
+    assert_no_hats(
+        without_the_hat_naming_sections(html),
+        {"wizard", "saucer", "fuzzy", "slouch", "crown"},
+    )
 
 
 def test_shows_not_stolen_yet_and_last_stolen_by(client, store, schedule):
@@ -172,13 +232,11 @@ def test_lists_at_most_twelve_recent_steals_newest_first(client, store, schedule
             pacific(f"2020-01-01T10:{minute:02d}:00"),
         )
 
-    html = page(client)
-    section = html[html.index('id="recent-steals"') :]
-    section = section[: section.index("</section>")]
+    recent = section(page(client), "recent-steals")
 
-    assert section.count('class="steal"') == 12
-    assert "Thief 00" not in section
-    assert section.index("Thief 12") < section.index("Thief 11")
+    assert recent.count('class="steal"') == 12
+    assert "Thief 00" not in recent
+    assert recent.index("Thief 12") < recent.index("Thief 11")
 
 
 def test_recent_steal_without_a_photo_shows_the_hat_art(client, store, schedule, photos):
@@ -187,11 +245,10 @@ def test_recent_steal_without_a_photo_shows_the_hat_art(client, store, schedule,
     photo_id = photos.put(b"not really a jpeg")
     add_steal(store, "wizard", with_photo.name, pacific("2020-01-01T10:06:00"), photo_id)
 
-    html = page(client)
-    section = html[html.index('id="recent-steals"') :]
+    recent = section(page(client), "recent-steals")
 
-    assert f'src="/photos/{photo_id}.jpg"' in section
-    assert 'src="/images/hat-tricks/wizard.svg"' in section
+    assert f'src="/photos/{photo_id}.jpg"' in recent
+    assert 'src="/images/hat-tricks/wizard.svg"' in recent
 
 
 def test_preview_overrides_change_the_schedule_clock_and_steals(client):
@@ -217,7 +274,8 @@ def test_preview_overrides_are_ignored_in_production(production_app):
     html = page(client, schedule=RAW_SCHEDULE, now="2020-01-01T19:30:00.000Z")
 
     assert "Pirate tricorn" in html
-    assert "Wizard hat" not in html
+    # The wizard is named under record holders, not as a hat on shift.
+    assert "Wizard hat" not in without_the_hat_naming_sections(html)
 
 
 def test_preview_now_is_ignored_without_a_schedule(client, schedule):

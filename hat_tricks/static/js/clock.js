@@ -2,7 +2,7 @@
 // The first paint is the server's label, and the tick corrects for the
 // difference between this browser's clock and the server's.
 (function () {
-  var SECTIONS = ["on-shift", "hat-clock", "leaderboards", "recent-steals"];
+  var SECTIONS = ["on-shift", "hat-clock", "leaderboards", "recent-steals", "record-holders"];
   var REFRESH_MS = 60000;
 
   var formatter = new Intl.DateTimeFormat("en-US", {

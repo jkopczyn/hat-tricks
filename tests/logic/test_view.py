@@ -1,5 +1,6 @@
 """Ported from port:src/lib/view.test.ts, plus the recent-steals section."""
 
+import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -10,6 +11,7 @@ from hat_tricks.store.types import StealLogRow
 from hat_tricks.timeutil import to_iso
 from hat_tricks.view import (
     HatTricksView,
+    HoldRow,
     PreviewData,
     PreviewOverrides,
     build_hat_tricks_view,
@@ -152,7 +154,9 @@ class TestBuildHatTricksView:
         assert view.state.next_line is None
 
     def test_keeps_hats_that_are_not_on_shift_out_of_the_on_state_view(self) -> None:
-        serialized = view_to_json(build(at("10:30")))
+        # The record holders section names off-shift hats by design, so it is
+        # cut out here; it carries no time and no shift.
+        serialized = view_to_json(dataclasses.replace(build(at("10:30")), records=()))
         for secret in (
             "crown",
             "fuzzy",
@@ -202,7 +206,8 @@ class TestBuildHatTricksView:
         assert errors == []
         assert view.state.kind == "standing"
         assert [hat.id for hat in view.state.hats] == ["tricorn"]
-        assert "wizard" not in view_to_json(view)
+        # Again without the record holders, which name the other five hats.
+        assert "wizard" not in view_to_json(dataclasses.replace(view, records=()))
 
     def test_names_the_last_thief_of_a_hat(self) -> None:
         view = build(at("10:30"))
@@ -468,3 +473,120 @@ class TestBuildRecentSteals:
         rows = [log_row("1", thief="  Ada  "), log_row("2", thief="")]
         recent = build_recent_steals(rows, at("11:00"))
         assert [view.thief for view in recent] == ["Ada", "Someone"]
+
+
+class TestLongestHoldsInTheView:
+    def test_lists_the_longest_holds_under_an_on_shift_hat(self) -> None:
+        view = build(
+            at("10:50"),
+            steals=[
+                WIZARD_STEAL,
+                Steal(hat_id="wizard", user_id="u2", stolen_at=at("10:15")),
+            ],
+            names={"u1": "Ada", "u2": "Bo"},
+        )
+        assert view.per_hat[0].id == "wizard"
+        assert view.per_hat[0].holds == (
+            HoldRow(user_id="u2", name="Bo", length_label="35m"),
+            HoldRow(user_id="u1", name="Ada", length_label="10m"),
+        )
+
+    def test_runs_the_current_holder_s_hold_to_now_across_a_shift_change(self) -> None:
+        # Stolen at 10:05, while the crown was off shift, and still held at 11:30.
+        steals = [Steal(hat_id="crown", user_id="u1", stolen_at=at("10:05"))]
+        view = build(at("11:30"), steals=steals)
+        crown = next(board for board in view.per_hat if board.id == "crown")
+        assert crown.holds == (HoldRow(user_id="u1", name="Ada", length_label="1h 25m"),)
+
+    def test_lists_at_most_three_holds(self) -> None:
+        steals = [
+            Steal(hat_id="wizard", user_id=f"u{index}", stolen_at=at(f"10:{index:02d}"))
+            for index in range(1, 6)
+        ]
+        view = build(at("10:50"), steals=steals, names={})
+        assert len(view.per_hat[0].holds) == 3
+        assert [row.name for row in view.per_hat[0].holds] == ["Unknown"] * 3
+
+    def test_has_no_holds_for_a_hat_nobody_has_stolen(self) -> None:
+        view = build(at("10:30"), steals=[])
+        assert view.per_hat[0].holds == ()
+
+
+class TestRecordHolders:
+    def test_names_every_hat_that_is_not_on_shift(self) -> None:
+        view = build(at("10:30"))
+        assert [record.id for record in view.records] == [
+            "saucer",
+            "fuzzy",
+            "slouch",
+            "tricorn",
+            "crown",
+        ]
+        assert view.records[0].name == "Alien saucer"
+
+    def test_leaves_out_the_hats_that_are_on_shift(self) -> None:
+        view = build(at("11:30"))
+        ids = [record.id for record in view.records]
+        assert "crown" not in ids
+        assert "fuzzy" not in ids
+        assert "wizard" in ids
+
+    def test_gives_the_top_row_of_an_off_shift_hat_s_leaderboard(self) -> None:
+        steals = [
+            Steal(hat_id="crown", user_id="u1", stolen_at=at("09:00")),
+            Steal(hat_id="crown", user_id="u2", stolen_at=at("10:10")),
+        ]
+        view = build(at("10:30"), steals=steals, names={"u1": "Ada", "u2": "Bo"})
+        crown = next(record for record in view.records if record.id == "crown")
+        assert crown.rows == (LeaderRow(rank=1, user_id="u1", name="Ada", steals=1, points=6),)
+
+    def test_lists_tied_record_holders_together(self) -> None:
+        steals = [
+            Steal(hat_id="crown", user_id="u1", stolen_at=at("10:10")),
+            Steal(hat_id="crown", user_id="u2", stolen_at=at("10:15")),
+        ]
+        view = build(at("10:30"), steals=steals, names={"u1": "Ada", "u2": "Bo"})
+        crown = next(record for record in view.records if record.id == "crown")
+        assert [row.name for row in crown.rows] == ["Ada", "Bo"]
+        assert {row.points for row in crown.rows} == {5}
+
+    def test_has_no_rows_for_a_hat_with_no_steals(self) -> None:
+        view = build(at("10:30"))
+        assert next(record for record in view.records if record.id == "crown").rows == ()
+
+    def test_names_no_hat_at_all_when_no_hat_is_on_shift(self) -> None:
+        assert build(at("09:30")).records == ()
+        assert build(at("11:30"), raw_schedule=ZERO_HAT_RAW).records == ()
+
+    def test_names_no_hat_once_the_weekend_is_done(self) -> None:
+        # Every hat already has a full leaderboard in the done state.
+        assert build(at("14:00")).records == ()
+
+    def test_names_the_five_hats_the_standing_tricorn_leaves_out(self) -> None:
+        view = build(at("10:30"), raw_schedule=None)
+        assert [record.id for record in view.records] == [
+            "wizard",
+            "saucer",
+            "fuzzy",
+            "slouch",
+            "crown",
+        ]
+
+
+class TestHoldsAfterTheWeekend:
+    def test_stops_a_hold_at_the_end_of_the_last_shift(self) -> None:
+        # The wizard was stolen at 10:05 and never stolen again. An hour after
+        # the weekend ended, the record is still the 3h 55m to the 14:00 end.
+        view = build(at("15:00"))
+        assert view.state.kind == "done"
+        wizard = next(board for board in view.per_hat if board.id == "wizard")
+        assert wizard.holds == (HoldRow(user_id="u1", name="Ada", length_label="3h 55m"),)
+
+    def test_keeps_running_a_hold_to_now_without_a_schedule(self) -> None:
+        # The standing tricorn has no last shift to stop at, so its hold runs
+        # to the clock as always.
+        steals = [Steal(hat_id="tricorn", user_id="u1", stolen_at=at("10:05"))]
+        view = build(at("15:00"), raw_schedule=None, steals=steals)
+        assert view.state.kind == "standing"
+        tricorn = next(board for board in view.per_hat if board.id == "tricorn")
+        assert tricorn.holds == (HoldRow(user_id="u1", name="Ada", length_label="4h 55m"),)

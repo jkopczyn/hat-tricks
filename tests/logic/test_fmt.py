@@ -1,11 +1,11 @@
 """Ported from the format blocks of port:src/lib/view.test.ts."""
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
-from hat_tricks.fmt import format_clock_time, format_shift_time
+from hat_tricks.fmt import format_clock_time, format_hold_length, format_shift_time
 
 # U+00A0 and U+202F: the two spaces ICU puts before AM/PM.
 ODD_SPACES = re.compile("[  ]")
@@ -53,3 +53,21 @@ def test_rejects_an_unparseable_string() -> None:
         format_shift_time("not a time")
     with pytest.raises(ValueError):
         format_clock_time("whenever")
+
+
+class TestFormatHoldLength:
+    def test_writes_hours_and_minutes(self) -> None:
+        assert format_hold_length(timedelta(hours=2, minutes=5)) == "2h 05m"
+
+    def test_writes_minutes_alone_under_an_hour(self) -> None:
+        assert format_hold_length(timedelta(minutes=45)) == "45m"
+        assert format_hold_length(timedelta(minutes=0, seconds=59)) == "0m"
+
+    def test_drops_the_seconds(self) -> None:
+        assert format_hold_length(timedelta(hours=1, minutes=1, seconds=59)) == "1h 01m"
+
+    def test_keeps_counting_hours_past_a_day(self) -> None:
+        assert format_hold_length(timedelta(days=1, hours=3, minutes=7)) == "27h 07m"
+
+    def test_reads_a_negative_length_as_nothing(self) -> None:
+        assert format_hold_length(timedelta(minutes=-5)) == "0m"

@@ -6,7 +6,15 @@ from datetime import datetime, timedelta
 
 from hat_tricks.hats import HAT_IDS, HatId
 from hat_tricks.schedule import Schedule, parse_schedule
-from hat_tricks.score import Steal, Tally, last_steals, rank_tallies, score_hats
+from hat_tricks.score import (
+    Hold,
+    Steal,
+    Tally,
+    last_steals,
+    longest_holds,
+    rank_tallies,
+    score_hats,
+)
 from tests.logic.decoy_fixture import DECOY_JSON
 
 
@@ -338,3 +346,76 @@ class TestTheDecoyWeekend:
             pacific("2020-01-05T10:00:00"),
         )
         assert sorted(tally.user_id for tally in scores.overall) == ["a", "b"]
+
+
+class TestLongestHolds:
+    def test_returns_nothing_for_a_hat_nobody_has_stolen(self) -> None:
+        assert longest_holds([steal("wizard", "a", at("10:30:00"))], "crown", at("11:00:00")) == []
+
+    def test_runs_a_single_hold_to_now(self) -> None:
+        holds = longest_holds([steal("wizard", "a", at("10:30:00"))], "wizard", at("11:00:00"))
+        assert holds == [Hold(user_id="a", length=timedelta(minutes=30))]
+
+    def test_ends_a_hold_at_the_next_steal_of_that_hat(self) -> None:
+        holds = longest_holds(
+            [
+                steal("wizard", "a", at("10:00:00")),
+                steal("wizard", "b", at("10:20:00")),
+            ],
+            "wizard",
+            at("11:00:00"),
+        )
+        assert holds == [
+            Hold(user_id="b", length=timedelta(minutes=40)),
+            Hold(user_id="a", length=timedelta(minutes=20)),
+        ]
+
+    def test_takes_the_longest_of_two_holds_by_the_same_player(self) -> None:
+        holds = longest_holds(
+            [
+                steal("wizard", "a", at("10:00:00")),
+                steal("wizard", "b", at("10:10:00")),
+                steal("wizard", "a", at("10:20:00")),
+                steal("wizard", "b", at("10:50:00")),
+            ],
+            "wizard",
+            at("11:00:00"),
+        )
+        # Ada held 10 minutes, then 30; Bo held 10 minutes, then 10 to now.
+        assert holds == [
+            Hold(user_id="a", length=timedelta(minutes=30)),
+            Hold(user_id="b", length=timedelta(minutes=10)),
+        ]
+
+    def test_orders_the_holds_longest_first(self) -> None:
+        holds = longest_holds(
+            [
+                steal("crown", "a", at("10:00:00")),
+                steal("crown", "b", at("10:05:00")),
+                steal("crown", "c", at("10:35:00")),
+            ],
+            "crown",
+            at("10:45:00"),
+        )
+        assert [hold.user_id for hold in holds] == ["b", "c", "a"]
+        assert [hold.length for hold in holds] == [
+            timedelta(minutes=30),
+            timedelta(minutes=10),
+            timedelta(minutes=5),
+        ]
+
+    def test_ignores_steals_after_now(self) -> None:
+        holds = longest_holds(
+            [
+                steal("wizard", "a", at("10:00:00")),
+                steal("wizard", "b", at("10:50:00")),
+            ],
+            "wizard",
+            at("10:30:00"),
+        )
+        assert holds == [Hold(user_id="a", length=timedelta(minutes=30))]
+
+    def test_measures_elapsed_time_across_shift_changes(self) -> None:
+        # Two shift changes fall inside this hold; it is still one 90 minute hold.
+        holds = longest_holds([steal("wizard", "a", at("10:30:00"))], "wizard", at("12:00:00"))
+        assert holds == [Hold(user_id="a", length=timedelta(minutes=90))]
