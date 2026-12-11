@@ -10,6 +10,7 @@ from datetime import datetime
 
 from flask import current_app
 
+from hat_tricks.classifier import SelfieClassifier
 from hat_tricks.hats import HatId
 from hat_tricks.photos.types import PhotoStore
 from hat_tricks.schedule import Schedule, parse_schedule, stealable_hats
@@ -25,6 +26,7 @@ class HatTricks:
     photos: PhotoStore
     clock: Callable[[], datetime]
     settings: Settings
+    classifier: SelfieClassifier | None = None
 
 
 def ext() -> HatTricks:
