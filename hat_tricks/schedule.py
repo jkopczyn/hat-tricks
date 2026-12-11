@@ -467,17 +467,23 @@ def generate_shifts(
         raise ShiftPlanError("the shift length must be at least one minute")
     if end <= start:
         raise ShiftPlanError("the last shift has to end after the first one starts")
-    length = timedelta(minutes=shift_minutes)
-    if end - start < length:
+    window = end - start
+    # The shift length is compared in minutes before it becomes a timedelta,
+    # because a number too large for a timedelta is a refusal, not a crash.
+    if shift_minutes > window // timedelta(minutes=1):
         raise ShiftPlanError("the window is shorter than one shift")
+    length = timedelta(minutes=shift_minutes)
 
-    bounds = _shift_bounds(start, end, length)
-    total = len(bounds)
+    # The count comes from arithmetic rather than from the list of boundaries,
+    # so a window of a thousand years is refused without being walked.
+    whole, remainder = divmod(window, length)
+    total = whole + (1 if remainder else 0)
     if total > MAX_GENERATED_SHIFTS:
         raise ShiftPlanError(
             f"that window is {total} shifts long; "
             f"the most that can be generated at once is {MAX_GENERATED_SHIFTS}"
         )
+    bounds = _shift_bounds(start, end, length)
     if null_shifts < 0:
         raise ShiftPlanError("the number of null shifts cannot be negative")
     if null_shifts > total - 1:

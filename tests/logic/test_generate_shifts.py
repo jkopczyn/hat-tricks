@@ -1,5 +1,6 @@
 """The shift-pattern generator: boundaries, balance, null shifts and refusals."""
 
+import time
 from datetime import datetime, timedelta
 
 import pytest
@@ -217,3 +218,18 @@ class TestRefusals:
     def test_allows_exactly_the_largest_number_of_shifts(self):
         schedule = generated(hours=MAX_GENERATED_SHIFTS, shift_minutes=60)
         assert len(schedule) == MAX_GENERATED_SHIFTS
+
+
+class TestOversizedNumbers:
+    def test_refuses_a_shift_length_too_large_for_a_timedelta(self):
+        with pytest.raises(ShiftPlanError):
+            generated(shift_minutes=10**18)
+
+    def test_refuses_a_very_long_window_without_walking_every_shift(self):
+        # The refusal has to come from the shift count, not from building the
+        # list of boundaries first, so a window of a thousand years with
+        # one-minute shifts is refused straight away.
+        started = time.monotonic()
+        with pytest.raises(ShiftPlanError):
+            generated(hours=1000 * 365 * 24, shift_minutes=1)
+        assert time.monotonic() - started < 2
