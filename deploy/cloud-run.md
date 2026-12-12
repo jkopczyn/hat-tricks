@@ -183,6 +183,17 @@ In production, one of `DATABASE_URL` and `HAT_TRICKS_DATA_BUCKET` must be
 set. With neither, the app falls back to a SQLite file on the container's own
 disk, and Cloud Run loses that file whenever the instance stops.
 
+## Automatic deploys
+
+Every push to `main` runs `.github/workflows/ci.yml`: the tests, then the same
+build and deploy as steps 6 and 7 above, with the image tagged by the commit.
+GitHub authenticates to the project through Workload Identity Federation (pool
+`github`, provider `github-oidc`, limited to the `jkopczyn/hat-tricks`
+repository) as the service account `hat-tricks-deploy`, so no key is stored in
+GitHub. Pull requests run the tests only. The manual steps remain for the first
+deployment and for changing anything other than the image, such as env vars or
+secrets, which the workflow leaves as they are.
+
 ## 8. The custom domain
 
 Cloud Run domain mappings are a preview feature and work in ten regions:
