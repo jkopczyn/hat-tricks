@@ -6,23 +6,30 @@ SQL store, so the fake and the database are held to the same contract.
 
 import threading
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
+from hat_tricks.classifier import SelfieVerdict
 from hat_tricks.photos.types import PhotoStore, is_photo_id, new_photo_id
 from hat_tricks.score import Steal
 from hat_tricks.store.types import (
     NAME_MAX,
+    ClassifierVerdict,
     ConcurrentWrite,
+    DecidedBy,
     HatStore,
     LoadedSteals,
+    MidSelfieClaim,
+    MidSelfieStatus,
     Person,
+    PreviousSteal,
     StealLogRow,
     StoredSchedule,
+    check_claim_fields,
     name_key,
     normalize_name,
     public_name,
@@ -49,6 +56,7 @@ class MemoryHatStore(HatStore):
         self._lock = threading.Lock()
         self._people: list[Person] = list(people)
         self._records: list[_Record] = []
+        self._claims: list[MidSelfieClaim] = []
         self._seq = 0
         self._schedule_override = schedule_override
         self._schedule_raw: str | None = None
@@ -115,6 +123,12 @@ class MemoryHatStore(HatStore):
             for record in self._records:
                 if record.row.person_id == from_id:
                     record.row = replace(record.row, person_id=into_id, thief=keep.name)
+            self._claims = [
+                replace(claim, victim_person_id=into_id)
+                if claim.victim_person_id == from_id
+                else claim
+                for claim in self._claims
+            ]
             self._people = [person for person in self._people if person.id != from_id]
 
     def record_steal(self, steal: Steal, recorded_by: str, photo_id: str | None = None) -> str:
@@ -144,7 +158,93 @@ class MemoryHatStore(HatStore):
             for index, record in enumerate(self._records):
                 if record.row.id == steal_id:
                     del self._records[index]
+                    self._claims = [claim for claim in self._claims if claim.steal_id != steal_id]
                     return record.row
+            return None
+
+    def previous_steal(self, steal_id: str) -> PreviousSteal | None:
+        with self._lock:
+            records = self._sorted_records()
+            index = next(
+                (at for at, record in enumerate(records) if record.row.id == steal_id), None
+            )
+            if index is None:
+                return None
+            hat_id = records[index].row.hat_id
+            for record in reversed(records[:index]):
+                if record.row.hat_id != hat_id:
+                    continue
+                return PreviousSteal(
+                    id=record.row.id,
+                    person_id=record.row.person_id,
+                    hat_id=record.row.hat_id,
+                    stolen_at=record.row.stolen_at,
+                    created_at=record.created_at,
+                    photo_id=record.row.photo_id,
+                )
+            return None
+
+    def record_mid_selfie_claim(
+        self,
+        *,
+        steal_id: str,
+        victim_person_id: str | None,
+        status: MidSelfieStatus,
+        classifier_verdict: ClassifierVerdict,
+        decided_by: DecidedBy,
+        decided_at: datetime,
+    ) -> str:
+        check_claim_fields(status, classifier_verdict, decided_by, decided_at)
+        with self._lock:
+            if not any(record.row.id == steal_id for record in self._records):
+                raise ValueError(f"no steal with id {steal_id!r}")
+            if any(claim.steal_id == steal_id for claim in self._claims):
+                raise ValueError(f"steal {steal_id!r} already has a mid-selfie claim")
+            if victim_person_id is not None and not any(
+                person.id == victim_person_id for person in self._people
+            ):
+                raise ValueError(f"no person with id {victim_person_id!r}")
+            claim = MidSelfieClaim(
+                id=str(uuid.uuid4()),
+                steal_id=steal_id,
+                victim_person_id=victim_person_id,
+                status=status,
+                classifier_verdict=classifier_verdict,
+                decided_by=decided_by,
+                decided_at=decided_at,
+            )
+            self._claims.append(claim)
+            return claim.id
+
+    def list_mid_selfie_claims(self) -> list[MidSelfieClaim]:
+        with self._lock:
+            return sorted(self._claims, key=lambda claim: (claim.decided_at, claim.id))
+
+    def get_mid_selfie_claim(self, claim_id: str) -> MidSelfieClaim | None:
+        with self._lock:
+            return next((claim for claim in self._claims if claim.id == claim_id), None)
+
+    def decide_mid_selfie_claim(
+        self,
+        claim_id: str,
+        *,
+        status: MidSelfieStatus,
+        decided_by: DecidedBy,
+        decided_at: datetime,
+        only_if_status: Sequence[str] | None = None,
+    ) -> MidSelfieClaim | None:
+        check_claim_fields(status, "skipped", decided_by, decided_at)
+        with self._lock:
+            for index, claim in enumerate(self._claims):
+                if claim.id != claim_id:
+                    continue
+                if only_if_status is not None and claim.status not in only_if_status:
+                    return None
+                decided = replace(
+                    claim, status=status, decided_by=decided_by, decided_at=decided_at
+                )
+                self._claims[index] = decided
+                return decided
             return None
 
     def load_schedule(self) -> StoredSchedule:
@@ -290,3 +390,27 @@ class FakeGcsBlob:
             client._next_generation += 1
             client.objects[self._key()] = FakeGcsObject(payload, generation, content_type)
         self.generation = generation
+
+
+class FakeSelfieClassifier:
+    """A SelfieClassifier that answers whatever the test set.
+
+    .calls records every request, and .error, when set, is raised instead of
+    answering.
+    """
+
+    def __init__(self, verdict: str = "yes", reason: str = "a hand is on the hat") -> None:
+        self.verdict = verdict
+        self.reason = reason
+        self.error: Exception | None = None
+        self.calls: list[dict[str, Any]] = []
+
+    def classify(
+        self, *, victim_photo: bytes, thief_photo: bytes | None, hat_name: str
+    ) -> SelfieVerdict:
+        self.calls.append(
+            {"victim_photo": victim_photo, "thief_photo": thief_photo, "hat_name": hat_name}
+        )
+        if self.error is not None:
+            raise self.error
+        return SelfieVerdict(verdict=self.verdict, reason=self.reason)  # type: ignore[arg-type]

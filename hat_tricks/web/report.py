@@ -3,6 +3,10 @@
 Off-shift reports are accepted and recorded. The rules punish them by
 reversal, which the admin does by deleting the steal.
 
+The form also takes a mid-selfie claim: the thief says the victim was taking a
+selfie for their own steal at the time. The claim is checked against the clock
+here, then by the classifier, and finally by the victim on the public page.
+
 Each client address may have at most REPORT_LIMIT reports accepted in any
 REPORT_WINDOW. The counts are kept in memory, per process.
 """
@@ -24,16 +28,22 @@ from flask import (
     request,
 )
 
-from hat_tricks.hats import HAT_IDS, HatId, hat_by_id, is_hat_id
+from hat_tricks.hats import HAT_IDS, Hat, HatId, hat_by_id, is_hat_id
 from hat_tricks.score import Steal
-from hat_tricks.store.types import NAME_MAX, normalize_name
+from hat_tricks.store.types import (
+    NAME_MAX,
+    ClassifierVerdict,
+    DecidedBy,
+    MidSelfieStatus,
+    PreviousSteal,
+    normalize_name,
+)
 from hat_tricks.web.imaging import UnreadablePhoto, process_photo
-from hat_tricks.web.support import ext, on_shift_now
+from hat_tricks.web.support import NAME_COOKIE, HatTricks, ext, on_shift_now
 
 bp = Blueprint("report", __name__)
 
 PUBLIC_PAGE = "/"
-NAME_COOKIE = "hat_tricks_name"
 COOKIE_MAX_AGE = 365 * 24 * 60 * 60
 
 PICK_A_HAT = "Pick which hat was stolen."
@@ -43,6 +53,16 @@ PHOTO_REQUIRED = "Add a photo of the steal."
 PHOTO_TOO_LARGE = "That photo is larger than 10 MB."
 PHOTO_UNREADABLE = "That file isn't a photo we can read."
 TOO_MANY_REPORTS = "Too many reports from this phone. Wait a few minutes."
+
+# A mid-selfie claim is plausible only when the victim's own report of the same
+# hat landed within this long before the thief's.
+MID_SELFIE_WINDOW = timedelta(minutes=5)
+MID_SELFIE_NOT_QUALIFIED = (
+    "Your mid-selfie claim didn't qualify: the previous steal of that hat was "
+    "too long ago, so there was no selfie to interrupt."
+)
+MID_SELFIE_COUNTED = "Mid-selfie claim recorded. It counts for now, and {victim} will be asked."
+MID_SELFIE_WAITING = "Mid-selfie claim recorded. It counts once {victim} confirms it."
 
 REPORT_LIMIT = 300
 REPORT_WINDOW = timedelta(minutes=10)
@@ -99,6 +119,111 @@ def _hat_choices(on_shift: tuple[HatId, ...]) -> list[dict[str, Any]]:
     ordered = [hat_id for hat_id in HAT_IDS if hat_id in on_shift]
     ordered += [hat_id for hat_id in HAT_IDS if hat_id not in on_shift]
     return [{"hat": hat_by_id(hat_id), "on_shift": hat_id in on_shift} for hat_id in ordered]
+
+
+def _classifier_verdict(
+    hat_tricks: HatTricks, previous: PreviousSteal, hat: Hat, thief_photo: bytes
+) -> ClassifierVerdict:
+    """What the classifier says about the victim's selfie, or "skipped".
+
+    Anything that stops the call from happening or from being read counts as
+    skipped: no API key, no photo on the victim's steal, or a failure.
+    """
+    if hat_tricks.classifier is None or previous.photo_id is None:
+        return "skipped"
+    try:
+        victim_photo = hat_tricks.photos.get(previous.photo_id)
+        if victim_photo is None:
+            return "skipped"
+        answer = hat_tricks.classifier.classify(
+            victim_photo=victim_photo, thief_photo=thief_photo, hat_name=hat.name
+        )
+    except Exception:
+        # A claim nobody could check waits for the victim instead.
+        current_app.logger.exception("mid-selfie classifier failed")
+        return "skipped"
+    return answer.verdict
+
+
+def _record_mid_selfie_claim(
+    hat_tricks: HatTricks,
+    *,
+    steal_id: str,
+    person_id: str,
+    hat: Hat,
+    thief_photo: bytes,
+    now: datetime,
+) -> None:
+    """Judge the mid-selfie claim on this steal, record it, and say what happened.
+
+    The steal itself is already recorded, so nothing here is allowed to raise.
+    """
+    try:
+        previous = hat_tricks.store.previous_steal(steal_id)
+        qualifies = (
+            previous is not None
+            and previous.person_id != person_id
+            and previous.created_at >= now - MID_SELFIE_WINDOW
+        )
+        if previous is None or not qualifies:
+            _store_claim(
+                hat_tricks,
+                steal_id=steal_id,
+                victim_person_id=None,
+                status="rejected_gate",
+                classifier_verdict="skipped",
+                decided_by="gate",
+                now=now,
+            )
+            flash(MID_SELFIE_NOT_QUALIFIED)
+            return
+
+        verdict = _classifier_verdict(hat_tricks, previous, hat, thief_photo)
+        status: MidSelfieStatus = "provisional" if verdict == "yes" else "pending"
+        decided_by: DecidedBy = "gate" if verdict == "skipped" else "classifier"
+        _store_claim(
+            hat_tricks,
+            steal_id=steal_id,
+            victim_person_id=previous.person_id,
+            status=status,
+            classifier_verdict=verdict,
+            decided_by=decided_by,
+            now=now,
+        )
+        victim = _victim_name(hat_tricks, previous.person_id)
+        message = MID_SELFIE_COUNTED if status == "provisional" else MID_SELFIE_WAITING
+        flash(message.format(victim=victim))
+    except Exception:
+        # The steal is recorded and the reporter is owed their confirmation.
+        current_app.logger.exception("could not record the mid-selfie claim")
+
+
+def _store_claim(
+    hat_tricks: HatTricks,
+    *,
+    steal_id: str,
+    victim_person_id: str | None,
+    status: MidSelfieStatus,
+    classifier_verdict: ClassifierVerdict,
+    decided_by: DecidedBy,
+    now: datetime,
+) -> None:
+    hat_tricks.store.record_mid_selfie_claim(
+        steal_id=steal_id,
+        victim_person_id=victim_person_id,
+        status=status,
+        classifier_verdict=classifier_verdict,
+        decided_by=decided_by,
+        decided_at=now,
+    )
+
+
+def _victim_name(hat_tricks: HatTricks, person_id: str) -> str:
+    found = next(
+        (person.name for person in hat_tricks.store.list_people() if person.id == person_id),
+        None,
+    )
+    return found or "the other player"
 
 
 def _form_page(entered: Entered, error: str | None = None, status: int = 200) -> Response:
@@ -159,7 +284,7 @@ def submit() -> Response:
     try:
         person = hat_tricks.store.find_or_create_person(thief)
         recorded_by = reporter or person.name
-        hat_tricks.store.record_steal(
+        steal_id = hat_tricks.store.record_steal(
             Steal(hat_id=hat.id, user_id=person.id, stolen_at=hat_tricks.clock()),
             recorded_by=recorded_by,
             photo_id=photo_id,
@@ -171,6 +296,15 @@ def submit() -> Response:
 
     limit.record(client, hat_tricks.clock())
     flash(f"Thanks. {person.name} stole the {hat.name}.")
+    if request.form.get("mid_selfie"):
+        _record_mid_selfie_claim(
+            hat_tricks,
+            steal_id=steal_id,
+            person_id=person.id,
+            hat=hat,
+            thief_photo=jpeg,
+            now=hat_tricks.clock(),
+        )
     response = make_response(redirect(PUBLIC_PAGE, code=303))
     response.set_cookie(
         NAME_COOKIE,

@@ -15,6 +15,19 @@
 
   {{ ui.flashes() }}
 
+  {# Only the victim's own phone is given these, one per claim against them. #}
+  <section class="section{% if not claim_banners %} section-empty{% endif %}" id="mid-selfie-claims">
+    {% for banner in claim_banners %}
+      <div class="claim-banner">
+        <p class="claim-question">{{ banner.question }}</p>
+        <form class="claim-answers" method="post" action="/claims/{{ banner.claim_id }}/answer">
+          <button class="button-small" type="submit" name="answer" value="yes">Yes</button>
+          <button class="button-small" type="submit" name="answer" value="no">No</button>
+        </form>
+      </div>
+    {% endfor %}
+  </section>
+
   <section class="section" id="on-shift">
     <h2 class="section-title">On shift now</h2>
     {% if view.state.kind in ("on", "standing") %}

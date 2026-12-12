@@ -1,8 +1,8 @@
 """Everything the app reads from the environment.
 
 The variables are listed in section 2 of docs/plans/2026-12-10-python-rewrite-plan.md
-and in .env.example. HAT_TRICKS_DATA_BUCKET and HAT_TRICKS_DATA_OBJECT came
-later and are listed only in .env.example.
+and in .env.example. HAT_TRICKS_DATA_BUCKET, HAT_TRICKS_DATA_OBJECT and
+ANTHROPIC_API_KEY came later and are listed only in .env.example.
 """
 
 import logging
@@ -46,6 +46,7 @@ class Settings:
     photos_bucket: str | None
     data_bucket: str | None = None
     data_object: str = DEFAULT_DATA_OBJECT
+    anthropic_api_key: str | None = None
     max_photo_bytes: int = MAX_PHOTO_BYTES
 
     @property
@@ -76,4 +77,5 @@ class Settings:
             photos_bucket=_text(environ, "HAT_TRICKS_PHOTOS_BUCKET"),
             data_bucket=_text(environ, "HAT_TRICKS_DATA_BUCKET"),
             data_object=_text(environ, "HAT_TRICKS_DATA_OBJECT") or DEFAULT_DATA_OBJECT,
+            anthropic_api_key=_text(environ, "ANTHROPIC_API_KEY"),
         )

@@ -63,6 +63,15 @@
                 {{ entry.hat.name }} · {{ entry.at_label }}{% if entry.recorded_by %} · by {{ entry.recorded_by }}{% endif %}
                 {%- if entry.off_shift %} <span class="badge">Off shift</span>{% endif %}
               </p>
+              {% if entry.claim_id %}
+                <p class="log-meta log-claim">
+                  Mid-selfie: {{ entry.claim_label }}
+                  <form class="claim-decide" method="post" action="/admin/claims/{{ entry.claim_id }}/decide">
+                    <button class="button-small" type="submit" name="decision" value="confirm">Confirm</button>
+                    <button class="button-small" type="submit" name="decision" value="reject">Reject</button>
+                  </form>
+                </p>
+              {% endif %}
             </div>
             {% if entry.photo_url %}
               <a class="log-photo-link" href="{{ entry.photo_url }}">

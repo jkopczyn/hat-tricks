@@ -1,7 +1,8 @@
 """The Flask application.
 
 Gunicorn runs "hat_tricks.web:create_app()". The blueprints are public (the
-page and the photos), report (the self-report form) and admin.
+page and the photos), report (the self-report form), claims (the victim's
+answer to a mid-selfie claim) and admin.
 """
 
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 
 from flask import Flask, send_from_directory
 
+from hat_tricks.classifier import SelfieClassifier, open_classifier
 from hat_tricks.photos.types import PhotoStore
 from hat_tricks.store.types import HatStore
 from hat_tricks.timeutil import utc_now
@@ -31,6 +33,7 @@ def create_app(
     store: HatStore | None = None,
     photos: PhotoStore | None = None,
     clock: Callable[[], datetime] = utc_now,
+    classifier: SelfieClassifier | None = None,
 ) -> Flask:
     if settings is None:
         settings = Settings.from_env(os.environ)
@@ -63,14 +66,18 @@ def create_app(
 
         photos = open_photo_store(photos_dir=settings.photos_dir, bucket=settings.photos_bucket)
 
+    if classifier is None:
+        classifier = open_classifier(settings.anthropic_api_key)
+
     app.extensions[EXTENSION_KEY] = HatTricks(
-        store=store, photos=photos, clock=clock, settings=settings
+        store=store, photos=photos, clock=clock, settings=settings, classifier=classifier
     )
 
-    from hat_tricks.web import admin, public, report
+    from hat_tricks.web import admin, claims, public, report
 
     app.register_blueprint(public.bp)
     app.register_blueprint(report.bp)
+    app.register_blueprint(claims.bp)
     app.extensions[report.LIMIT_KEY] = report.ReportLimit()
     app.register_blueprint(admin.bp)
 

@@ -22,13 +22,14 @@ from hat_tricks.schedule import (
 )
 from hat_tricks.score import (
     LeaderRow,
+    MidSelfieScore,
     Steal,
     last_steals,
     longest_holds,
     rank_tallies,
     score_hats,
 )
-from hat_tricks.store.types import StealLogRow, public_name
+from hat_tricks.store.types import MidSelfieClaim, StealLogRow, public_name
 from hat_tricks.timeutil import parse_iso_instant, to_iso
 
 
@@ -125,6 +126,16 @@ class RecentStealView:
 
 
 @dataclass(frozen=True)
+class MidSelfieBanner:
+    """The yes-or-no question one victim is asked about one claim against them."""
+
+    claim_id: str
+    thief: str
+    hat_name: str
+    question: str
+
+
+@dataclass(frozen=True)
 class PreviewData:
     steals: tuple[Steal, ...]
     names: dict[str, str]
@@ -140,6 +151,73 @@ class PreviewOverrides:
 RECENT_STEALS_LIMIT = 12
 LONGEST_HOLDS_LIMIT = 3
 
+# The statuses whose claims the victim is still asked about.
+MID_SELFIE_UNANSWERED: tuple[str, ...] = ("pending", "provisional")
+
+
+def mid_selfie_scores(
+    claims: Sequence[MidSelfieClaim], rows: Sequence[StealLogRow]
+) -> tuple[MidSelfieScore, ...]:
+    """Claims as scoring takes them, by looking each steal up in the log.
+
+    A claim whose steal is not in the log is left out, so a claim can never
+    score for a steal that is gone.
+    """
+    by_id = {row.id: row for row in rows}
+    scores: list[MidSelfieScore] = []
+    for claim in claims:
+        row = by_id.get(claim.steal_id)
+        if row is None:
+            continue
+        scores.append(
+            MidSelfieScore(
+                hat_id=row.hat_id,
+                user_id=row.person_id,
+                stolen_at=row.stolen_at,
+                status=claim.status,
+            )
+        )
+    return tuple(scores)
+
+
+def mid_selfie_question(thief: str, hat_name: str) -> str:
+    return f"Did {thief} take the {hat_name} while you were taking your selfie?"
+
+
+def build_mid_selfie_banners(
+    claims: Sequence[MidSelfieClaim],
+    rows: Sequence[StealLogRow],
+    viewer_person_id: str | None,
+) -> tuple[MidSelfieBanner, ...]:
+    """The unanswered claims against this visitor, in the order they came in.
+
+    Nothing is returned for a visitor the app cannot name, so the public page
+    shows a banner only to the victim's own phone.
+    """
+    if viewer_person_id is None:
+        return ()
+    by_id = {row.id: row for row in rows}
+    banners: list[MidSelfieBanner] = []
+    for claim in claims:
+        if claim.victim_person_id != viewer_person_id:
+            continue
+        if claim.status not in MID_SELFIE_UNANSWERED:
+            continue
+        row = by_id.get(claim.steal_id)
+        if row is None:
+            continue
+        thief = public_name(row.thief)
+        hat_name = hat_by_id(row.hat_id).name
+        banners.append(
+            MidSelfieBanner(
+                claim_id=claim.id,
+                thief=thief,
+                hat_name=hat_name,
+                question=mid_selfie_question(thief, hat_name),
+            )
+        )
+    return tuple(banners)
+
 
 def build_hat_tricks_view(
     *,
@@ -147,6 +225,7 @@ def build_hat_tricks_view(
     steals: Sequence[Steal],
     names: Mapping[str, str],
     now: datetime,
+    claims: Sequence[MidSelfieScore] = (),
     on_schedule_error: Callable[[Exception], None] | None = None,
 ) -> HatTricksView:
     """Everything the public page needs, and nothing the schedule would reveal.
@@ -163,7 +242,7 @@ def build_hat_tricks_view(
             on_schedule_error(error)
 
     state = shift_state(schedule, now)
-    scores = score_hats(schedule, steals, now)
+    scores = score_hats(schedule, steals, now, claims=claims)
     latest = last_steals(steals, now)
 
     def card(hat_id: HatId) -> HatCardView:

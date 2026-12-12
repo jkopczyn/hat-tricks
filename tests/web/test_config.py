@@ -88,3 +88,35 @@ def test_the_app_opens_the_store_with_the_data_bucket(monkeypatch, tmp_path):
     create_app(settings, photos=MemoryPhotoStore())
     assert calls[0]["data_bucket"] == "hat-data"
     assert calls[0]["data_object"] == "x.json"
+
+
+def test_reads_the_anthropic_api_key():
+    assert Settings.from_env({"ANTHROPIC_API_KEY": "sk-test"}).anthropic_api_key == "sk-test"
+    assert Settings.from_env({}).anthropic_api_key is None
+
+
+def test_the_app_has_no_classifier_without_an_api_key(tmp_path):
+    from hat_tricks.web import create_app
+    from hat_tricks.web.support import EXTENSION_KEY
+    from tests.fakes import MemoryHatStore, MemoryPhotoStore
+
+    app = create_app(
+        Settings.from_env({"HAT_TRICKS_PHOTOS_DIR": str(tmp_path)}),
+        store=MemoryHatStore(),
+        photos=MemoryPhotoStore(),
+    )
+    assert app.extensions[EXTENSION_KEY].classifier is None
+
+
+def test_the_app_builds_a_classifier_from_the_api_key(tmp_path):
+    from hat_tricks.classifier import AnthropicSelfieClassifier
+    from hat_tricks.web import create_app
+    from hat_tricks.web.support import EXTENSION_KEY
+    from tests.fakes import MemoryHatStore, MemoryPhotoStore
+
+    app = create_app(
+        Settings.from_env({"ANTHROPIC_API_KEY": "sk-test"}),
+        store=MemoryHatStore(),
+        photos=MemoryPhotoStore(),
+    )
+    assert isinstance(app.extensions[EXTENSION_KEY].classifier, AnthropicSelfieClassifier)

@@ -7,7 +7,10 @@ from datetime import timedelta
 import pytest
 from markupsafe import escape
 
+from hat_tricks.score import Steal
+from hat_tricks.web import create_app
 from hat_tricks.web.report import (
+    MID_SELFIE_NOT_QUALIFIED,
     NAME_COOKIE,
     NAME_THE_THIEF,
     NAME_TOO_LONG,
@@ -18,6 +21,7 @@ from hat_tricks.web.report import (
     REPORT_LIMIT,
     TOO_MANY_REPORTS,
 )
+from tests.web.conftest import pacific
 
 
 def post_report(client, jpeg=None, **fields):
@@ -284,3 +288,188 @@ def test_limits_each_client_address_separately(client, jpeg_bytes):
     assert post_from("203.0.113.5").status_code == 429
     assert post_from("203.0.113.6").status_code == 303
     assert post_report(client, jpeg=photo).status_code == 303
+
+
+def steal_by(store, name, hat_id="wizard", photo_id="0" * 32, stolen_at=None):
+    """A steal already in the store, as the victim's own report would leave it."""
+    person = store.find_or_create_person(name)
+    return store.record_steal(
+        Steal(
+            hat_id=hat_id,
+            user_id=person.id,
+            stolen_at=stolen_at if stolen_at is not None else pacific("2020-01-01T10:29:00"),
+        ),
+        recorded_by=name,
+        photo_id=photo_id,
+    )
+
+
+def only_claim(store):
+    claims = store.list_mid_selfie_claims()
+    assert len(claims) == 1
+    return claims[0]
+
+
+def test_the_form_offers_the_mid_selfie_box(client):
+    html = client.get("/report").get_data(as_text=True)
+
+    assert 'name="mid_selfie"' in html
+    assert "They were taking a selfie for their own steal when I took it" in html
+
+
+def test_records_no_claim_when_the_box_is_not_ticked(client, store, jpeg_bytes):
+    steal_by(store, "Grace")
+
+    post_report(client, jpeg=jpeg_bytes(size=(60, 40)))
+
+    assert store.list_mid_selfie_claims() == []
+
+
+def test_a_yes_from_the_classifier_makes_the_claim_provisional(
+    client, store, photos, clock, jpeg_bytes, classifier
+):
+    victim_photo = photos.put(b"the victim's selfie")
+    steal_by(store, "Grace", photo_id=victim_photo)
+
+    response = post_report(client, jpeg=jpeg_bytes(size=(60, 40)), mid_selfie="yes")
+
+    assert response.status_code == 303
+    claim = only_claim(store)
+    assert claim.status == "provisional"
+    assert claim.classifier_verdict == "yes"
+    assert claim.decided_by == "classifier"
+    assert claim.decided_at == clock.now
+    victim = next(person for person in store.list_people() if person.name == "Grace")
+    assert claim.victim_person_id == victim.id
+    assert classifier.calls[0]["victim_photo"] == b"the victim's selfie"
+    assert classifier.calls[0]["thief_photo"] is not None
+    assert classifier.calls[0]["hat_name"] == "Wizard hat"
+    assert any("Grace" in message for message in flashes(client))
+
+
+@pytest.mark.parametrize("verdict", ["no", "unclear"])
+def test_anything_other_than_yes_leaves_the_claim_pending(
+    client, store, photos, jpeg_bytes, classifier, verdict
+):
+    classifier.verdict = verdict
+    steal_by(store, "Grace", photo_id=photos.put(b"selfie"))
+
+    post_report(client, jpeg=jpeg_bytes(size=(60, 40)), mid_selfie="yes")
+
+    claim = only_claim(store)
+    assert claim.status == "pending"
+    assert claim.classifier_verdict == verdict
+    assert claim.decided_by == "classifier"
+
+
+def test_a_classifier_failure_leaves_the_claim_pending(
+    client, store, photos, jpeg_bytes, classifier
+):
+    classifier.error = RuntimeError("the API is down")
+    steal_by(store, "Grace", photo_id=photos.put(b"selfie"))
+
+    response = post_report(client, jpeg=jpeg_bytes(size=(60, 40)), mid_selfie="yes")
+
+    assert response.status_code == 303
+    claim = only_claim(store)
+    assert claim.status == "pending"
+    assert claim.classifier_verdict == "skipped"
+    assert claim.decided_by == "gate"
+    assert len(store.list_steal_log()) == 2
+
+
+def test_no_api_key_leaves_the_claim_pending(settings, store, photos, clock, jpeg_bytes):
+    app = create_app(settings, store=store, photos=photos, clock=clock)
+    app.config["TESTING"] = True
+    client = app.test_client()
+    steal_by(store, "Grace", photo_id=photos.put(b"selfie"))
+
+    post_report(client, jpeg=jpeg_bytes(size=(60, 40)), mid_selfie="yes")
+
+    claim = only_claim(store)
+    assert claim.status == "pending"
+    assert claim.classifier_verdict == "skipped"
+
+
+def test_a_victim_steal_without_a_photo_is_never_sent_to_the_classifier(
+    client, store, jpeg_bytes, classifier
+):
+    steal_by(store, "Grace", photo_id=None)
+
+    post_report(client, jpeg=jpeg_bytes(size=(60, 40)), mid_selfie="yes")
+
+    assert classifier.calls == []
+    claim = only_claim(store)
+    assert claim.status == "pending"
+    assert claim.classifier_verdict == "skipped"
+
+
+@pytest.mark.parametrize(
+    ("setup", "label"),
+    [
+        (None, "no previous steal"),
+        ("same_person", "the thief's own previous steal"),
+        ("too_old", "a previous steal outside the window"),
+    ],
+)
+def test_the_timestamp_gate_refuses_a_claim(
+    client, store, photos, clock, jpeg_bytes, classifier, setup, label
+):
+    if setup == "same_person":
+        steal_by(store, "Ada Lovelace", photo_id=photos.put(b"selfie"))
+    elif setup == "too_old":
+        reported_at = clock.now
+        clock.set(reported_at - timedelta(minutes=5, seconds=1))
+        steal_by(store, "Grace", photo_id=photos.put(b"selfie"))
+        clock.set(reported_at)
+
+    response = post_report(client, jpeg=jpeg_bytes(size=(60, 40)), mid_selfie="yes")
+
+    assert response.status_code == 303, label
+    claim = only_claim(store)
+    assert claim.status == "rejected_gate", label
+    assert claim.victim_person_id is None
+    assert claim.decided_by == "gate"
+    assert classifier.calls == []
+    assert MID_SELFIE_NOT_QUALIFIED in flashes(client)
+    assert any(row.thief == "Ada Lovelace" for row in store.list_steal_log()), label
+
+
+def test_a_previous_steal_of_another_hat_does_not_qualify(
+    client, store, photos, jpeg_bytes, classifier
+):
+    steal_by(store, "Grace", hat_id="crown", photo_id=photos.put(b"selfie"))
+
+    post_report(client, jpeg=jpeg_bytes(size=(60, 40)), mid_selfie="yes")
+
+    assert only_claim(store).status == "rejected_gate"
+    assert classifier.calls == []
+
+
+def test_the_claim_is_recorded_just_inside_the_window(client, store, photos, clock, jpeg_bytes):
+    reported_at = clock.now
+    clock.set(reported_at - timedelta(minutes=4, seconds=59))
+    steal_by(store, "Grace", photo_id=photos.put(b"selfie"))
+    clock.set(reported_at)
+
+    post_report(client, jpeg=jpeg_bytes(size=(60, 40)), mid_selfie="yes")
+
+    assert only_claim(store).status == "provisional"
+
+
+def test_a_store_that_refuses_the_claim_does_not_break_the_report(
+    app, store, photos, jpeg_bytes, monkeypatch
+):
+    steal_by(store, "Grace", photo_id=photos.put(b"selfie"))
+
+    def refuse(**_kwargs):
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(store, "record_mid_selfie_claim", refuse)
+    client = app.test_client()
+
+    response = post_report(client, jpeg=jpeg_bytes(size=(60, 40)), mid_selfie="yes")
+
+    assert response.status_code == 303
+    assert store.list_mid_selfie_claims() == []
+    assert len(store.list_steal_log()) == 2

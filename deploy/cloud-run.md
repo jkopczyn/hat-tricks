@@ -81,8 +81,21 @@ python3 -c 'import secrets; print(secrets.token_urlsafe(32), end="")' \
 
 python3 -c 'import secrets; print(secrets.token_hex(32), end="")' \
   | gcloud secrets create hat-tricks-secret-key --data-file=-
+```
 
-for SECRET in hat-tricks-database-url hat-tricks-admin-token hat-tricks-secret-key; do
+The app also wants an Anthropic API key, which it uses to check mid-selfie
+claims against the victim's photo. Create it from a key made in the Anthropic
+console. Without this secret the app runs as before and every mid-selfie claim
+waits for the victim to confirm it.
+
+```sh
+printf '%s' 'sk-ant-...' \
+  | gcloud secrets create anthropic-api-key --data-file=-
+```
+
+```sh
+for SECRET in hat-tricks-database-url hat-tricks-admin-token hat-tricks-secret-key \
+  anthropic-api-key; do
   gcloud secrets add-iam-policy-binding "$SECRET" \
     --member="serviceAccount:$SA_EMAIL" \
     --role=roles/secretmanager.secretAccessor
@@ -123,7 +136,7 @@ gcloud run deploy "$SERVICE" \
   --region="$REGION" \
   --service-account="$SA_EMAIL" \
   --set-env-vars="APP_ENV=production,HAT_TRICKS_PHOTOS_BUCKET=$BUCKET" \
-  --set-secrets="DATABASE_URL=hat-tricks-database-url:latest,HAT_TRICKS_ADMIN_TOKEN=hat-tricks-admin-token:latest,SECRET_KEY=hat-tricks-secret-key:latest" \
+  --set-secrets="DATABASE_URL=hat-tricks-database-url:latest,HAT_TRICKS_ADMIN_TOKEN=hat-tricks-admin-token:latest,SECRET_KEY=hat-tricks-secret-key:latest,ANTHROPIC_API_KEY=anthropic-api-key:latest" \
   --allow-unauthenticated \
   --max-instances=3 \
   --memory=1Gi \
@@ -176,7 +189,7 @@ in step 5, and deploy with the bucket in the environment and without
 
 ```sh
 --set-env-vars="APP_ENV=production,HAT_TRICKS_PHOTOS_BUCKET=$BUCKET,HAT_TRICKS_DATA_BUCKET=$BUCKET" \
---set-secrets="HAT_TRICKS_ADMIN_TOKEN=hat-tricks-admin-token:latest,SECRET_KEY=hat-tricks-secret-key:latest"
+--set-secrets="HAT_TRICKS_ADMIN_TOKEN=hat-tricks-admin-token:latest,SECRET_KEY=hat-tricks-secret-key:latest,ANTHROPIC_API_KEY=anthropic-api-key:latest"
 ```
 
 In production, one of `DATABASE_URL` and `HAT_TRICKS_DATA_BUCKET` must be

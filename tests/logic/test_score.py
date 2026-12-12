@@ -7,7 +7,9 @@ from datetime import datetime, timedelta
 from hat_tricks.hats import HAT_IDS, HatId
 from hat_tricks.schedule import Schedule, parse_schedule
 from hat_tricks.score import (
+    MID_SELFIE_POINTS,
     Hold,
+    MidSelfieScore,
     Steal,
     Tally,
     last_steals,
@@ -419,3 +421,61 @@ class TestLongestHolds:
         # Two shift changes fall inside this hold; it is still one 90 minute hold.
         holds = longest_holds([steal("wizard", "a", at("10:30:00"))], "wizard", at("12:00:00"))
         assert holds == [Hold(user_id="a", length=timedelta(minutes=90))]
+
+
+def mid_selfie(user_id: str, hat_id: HatId = "wizard", status: str = "confirmed") -> MidSelfieScore:
+    return MidSelfieScore(hat_id=hat_id, user_id=user_id, stolen_at=at("10:30:00"), status=status)
+
+
+def test_awards_the_mid_selfie_bonus_as_points_with_no_steal() -> None:
+    scores = score_hats(SCHEDULE, [], at("10:45:00"), claims=[mid_selfie("ada")])
+
+    assert scores.overall == [Tally(user_id="ada", steals=0, points=MID_SELFIE_POINTS)]
+    assert scores.by_hat["wizard"] == [Tally(user_id="ada", steals=0, points=MID_SELFIE_POINTS)]
+    assert scores.by_hat["crown"] == []
+
+
+def test_adds_the_mid_selfie_bonus_to_a_thief_who_already_scored() -> None:
+    steals = [Steal(hat_id="wizard", user_id="ada", stolen_at=at("10:30:00"))]
+
+    scores = score_hats(SCHEDULE, steals, at("10:45:00"), claims=[mid_selfie("ada")])
+
+    without = score_hats(SCHEDULE, steals, at("10:45:00"))
+    assert scores.overall[0].steals == without.overall[0].steals
+    assert scores.overall[0].points == without.overall[0].points + MID_SELFIE_POINTS
+    assert scores.by_hat["wizard"][0].points == without.by_hat["wizard"][0].points + 2
+
+
+def test_scores_only_provisional_and_confirmed_claims() -> None:
+    claims = [
+        mid_selfie("counts_provisional", status="provisional"),
+        mid_selfie("counts_confirmed", status="confirmed"),
+        mid_selfie("waiting", status="pending"),
+        mid_selfie("refused", status="rejected"),
+        mid_selfie("gated", status="rejected_gate"),
+    ]
+
+    scores = score_hats(SCHEDULE, [], at("10:45:00"), claims=claims)
+
+    assert [tally.user_id for tally in scores.overall] == [
+        "counts_provisional",
+        "counts_confirmed",
+    ]
+
+
+def test_ignores_a_mid_selfie_claim_after_now() -> None:
+    claims = [
+        MidSelfieScore(hat_id="wizard", user_id="ada", stolen_at=at("11:30:00"), status="confirmed")
+    ]
+
+    assert score_hats(SCHEDULE, [], at("10:45:00"), claims=claims).overall == []
+
+
+def test_counts_every_mid_selfie_claim_of_one_player() -> None:
+    claims = [mid_selfie("ada"), mid_selfie("ada", hat_id="crown")]
+
+    scores = score_hats(SCHEDULE, [], at("12:45:00"), claims=claims)
+
+    assert scores.overall == [Tally(user_id="ada", steals=0, points=2 * MID_SELFIE_POINTS)]
+    assert scores.by_hat["wizard"] == [Tally(user_id="ada", steals=0, points=MID_SELFIE_POINTS)]
+    assert scores.by_hat["crown"] == [Tally(user_id="ada", steals=0, points=MID_SELFIE_POINTS)]

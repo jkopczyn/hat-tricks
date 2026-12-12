@@ -10,10 +10,12 @@ do not race.
 
 import threading
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
-from sqlalchemy import create_engine, delete, event, insert, select, text, update
+from sqlalchemy import and_, create_engine, delete, event, insert, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
@@ -25,14 +27,21 @@ from hat_tricks.store.schema import (
     hat_schedule,
     hat_steals,
     metadata,
+    mid_selfie_claim,
     person,
 )
 from hat_tricks.store.types import (
     NAME_MAX,
+    ClassifierVerdict,
+    DecidedBy,
     LoadedSteals,
+    MidSelfieClaim,
+    MidSelfieStatus,
     Person,
+    PreviousSteal,
     StealLogRow,
     StoredSchedule,
+    check_claim_fields,
     name_key,
     normalize_name,
     public_name,
@@ -250,6 +259,11 @@ class SqlHatStore:
                 .where(hat_steals.c.person_id == from_id)
                 .values(person_id=into_id)
             )
+            connection.execute(
+                update(mid_selfie_claim)
+                .where(mid_selfie_claim.c.victim_person_id == from_id)
+                .values(victim_person_id=into_id)
+            )
             connection.execute(delete(person).where(person.c.id == from_id))
 
     def record_steal(self, steal: Steal, recorded_by: str, photo_id: str | None = None) -> str:
@@ -299,6 +313,152 @@ class SqlHatStore:
             recorded_by=row.recorded_by,
             photo_id=row.photo_id,
         )
+
+    def previous_steal(self, steal_id: str) -> PreviousSteal | None:
+        key_query = select(
+            hat_steals.c.hat_id, hat_steals.c.stolen_at, hat_steals.c.created_at, hat_steals.c.id
+        ).where(hat_steals.c.id == steal_id)
+        with self.engine.connect() as connection:
+            key = connection.execute(key_query).one_or_none()
+            if key is None:
+                return None
+            # Everything of the same hat that sorts before this steal in the
+            # (stolen_at, created_at, id) order the log uses, newest first.
+            earlier = (
+                hat_steals.c.stolen_at < key.stolen_at,
+                and_(
+                    hat_steals.c.stolen_at == key.stolen_at,
+                    hat_steals.c.created_at < key.created_at,
+                ),
+                and_(
+                    hat_steals.c.stolen_at == key.stolen_at,
+                    hat_steals.c.created_at == key.created_at,
+                    hat_steals.c.id < key.id,
+                ),
+            )
+            row = connection.execute(
+                select(
+                    hat_steals.c.id,
+                    hat_steals.c.person_id,
+                    hat_steals.c.hat_id,
+                    hat_steals.c.stolen_at,
+                    hat_steals.c.created_at,
+                    hat_steals.c.photo_id,
+                )
+                .where(hat_steals.c.hat_id == key.hat_id, or_(*earlier))
+                .order_by(
+                    hat_steals.c.stolen_at.desc(),
+                    hat_steals.c.created_at.desc(),
+                    hat_steals.c.id.desc(),
+                )
+                .limit(1)
+            ).one_or_none()
+        if row is None or not is_hat_id(row.hat_id):
+            return None
+        return PreviousSteal(
+            id=row.id,
+            person_id=row.person_id,
+            hat_id=row.hat_id,
+            stolen_at=row.stolen_at,
+            created_at=row.created_at,
+            photo_id=row.photo_id,
+        )
+
+    def record_mid_selfie_claim(
+        self,
+        *,
+        steal_id: str,
+        victim_person_id: str | None,
+        status: MidSelfieStatus,
+        classifier_verdict: ClassifierVerdict,
+        decided_by: DecidedBy,
+        decided_at: datetime,
+    ) -> str:
+        check_claim_fields(status, classifier_verdict, decided_by, decided_at)
+        claim_id = str(uuid.uuid4())
+        with self._write_engine.begin() as connection:
+            found = connection.execute(
+                select(hat_steals.c.id).where(hat_steals.c.id == steal_id)
+            ).one_or_none()
+            if found is None:
+                raise ValueError(f"no steal with id {steal_id!r}")
+            held = connection.execute(
+                select(mid_selfie_claim.c.id).where(mid_selfie_claim.c.steal_id == steal_id)
+            ).one_or_none()
+            if held is not None:
+                raise ValueError(f"steal {steal_id!r} already has a mid-selfie claim")
+            if victim_person_id is not None:
+                victim = connection.execute(
+                    select(person.c.id).where(person.c.id == victim_person_id)
+                ).one_or_none()
+                if victim is None:
+                    raise ValueError(f"no person with id {victim_person_id!r}")
+            connection.execute(
+                insert(mid_selfie_claim).values(
+                    id=claim_id,
+                    steal_id=steal_id,
+                    victim_person_id=victim_person_id,
+                    status=status,
+                    classifier_verdict=classifier_verdict,
+                    decided_by=decided_by,
+                    decided_at=decided_at,
+                    created_at=self._created_at(),
+                )
+            )
+        return claim_id
+
+    @staticmethod
+    def _claim(row: Any) -> MidSelfieClaim:
+        return MidSelfieClaim(
+            id=row.id,
+            steal_id=row.steal_id,
+            victim_person_id=row.victim_person_id,
+            status=row.status,
+            classifier_verdict=row.classifier_verdict,
+            decided_by=row.decided_by,
+            decided_at=row.decided_at,
+        )
+
+    def list_mid_selfie_claims(self) -> list[MidSelfieClaim]:
+        query = select(mid_selfie_claim).order_by(
+            mid_selfie_claim.c.decided_at, mid_selfie_claim.c.id
+        )
+        with self.engine.connect() as connection:
+            return [self._claim(row) for row in connection.execute(query)]
+
+    def get_mid_selfie_claim(self, claim_id: str) -> MidSelfieClaim | None:
+        query = select(mid_selfie_claim).where(mid_selfie_claim.c.id == claim_id)
+        with self.engine.connect() as connection:
+            row = connection.execute(query).one_or_none()
+        return self._claim(row) if row is not None else None
+
+    def decide_mid_selfie_claim(
+        self,
+        claim_id: str,
+        *,
+        status: MidSelfieStatus,
+        decided_by: DecidedBy,
+        decided_at: datetime,
+        only_if_status: Sequence[str] | None = None,
+    ) -> MidSelfieClaim | None:
+        check_claim_fields(status, "skipped", decided_by, decided_at)
+        where = [mid_selfie_claim.c.id == claim_id]
+        if only_if_status is not None:
+            # In the UPDATE itself, so a decision taken between a caller's read
+            # and this write cannot be overwritten.
+            where.append(mid_selfie_claim.c.status.in_(tuple(only_if_status)))
+        with self._write_engine.begin() as connection:
+            changed = connection.execute(
+                update(mid_selfie_claim)
+                .where(*where)
+                .values(status=status, decided_by=decided_by, decided_at=decided_at)
+            ).rowcount
+            if not changed:
+                return None
+            row = connection.execute(
+                select(mid_selfie_claim).where(mid_selfie_claim.c.id == claim_id)
+            ).one()
+        return self._claim(row)
 
     def load_schedule(self) -> StoredSchedule:
         if self._schedule_override is not None:

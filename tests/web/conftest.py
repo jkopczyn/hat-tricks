@@ -12,7 +12,7 @@ from PIL import Image
 
 from hat_tricks.web import create_app
 from hat_tricks.web.config import Settings
-from tests.fakes import MemoryHatStore, MemoryPhotoStore
+from tests.fakes import FakeSelfieClassifier, MemoryHatStore, MemoryPhotoStore
 
 ADMIN_TOKEN = "secret"
 
@@ -112,8 +112,13 @@ def photos():
 
 
 @pytest.fixture
-def app(settings, store, photos, clock):
-    app = create_app(settings, store=store, photos=photos, clock=clock)
+def classifier():
+    return FakeSelfieClassifier()
+
+
+@pytest.fixture
+def app(settings, store, photos, clock, classifier):
+    app = create_app(settings, store=store, photos=photos, clock=clock, classifier=classifier)
     app.config["TESTING"] = True
     return app
 
@@ -139,10 +144,14 @@ def schedule(store):
 
 
 @pytest.fixture
-def production_app(settings, store, photos, clock):
+def production_app(settings, store, photos, clock, classifier):
     """The same app with APP_ENV=production, for the preview-override tests."""
     app = create_app(
-        replace(settings, app_env="production"), store=store, photos=photos, clock=clock
+        replace(settings, app_env="production"),
+        store=store,
+        photos=photos,
+        clock=clock,
+        classifier=classifier,
     )
     app.config["TESTING"] = True
     return app
