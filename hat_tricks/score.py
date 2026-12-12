@@ -1,4 +1,5 @@
-"""Scoring: theft points plus one point per shift change the thief held through.
+"""Scoring: theft points, points per shift change held through, and a bonus for
+ending the hold that was in progress.
 
 Track A owns the types and constants here. The function bodies are Track B's.
 """
@@ -91,6 +92,22 @@ def _holding_points(changes: int) -> int:
     return changes * changes
 
 
+def streak_break_points(changes: int) -> int:
+    """Points for ending a hold that lasted this many shift changes.
+
+    The k-th shift change of the broken hold pays ceil(log2(k)): nothing for
+    the first, 1 for the second, 2 each for the third and fourth, 3 each for
+    the fifth through eighth, and so on. The totals are OEIS A001855: 0, 1, 3,
+    5, 8, 11, 14, 17, 21, 25 for 1 to 10 changes. A hold of no shift changes
+    pays nothing.
+    """
+    if changes <= 0:
+        return 0
+    # c = ceil(log2(changes)); the sum is changes * c - 2**c + 1.
+    c = (changes - 1).bit_length()
+    return changes * c - (1 << c) + 1
+
+
 def _sorted_steals_up_to(steals: Sequence[Steal], hat_id: HatId, now: datetime) -> list[Steal]:
     matching = [s for s in steals if s.hat_id == hat_id and s.stolen_at <= now]
     return sorted(matching, key=lambda s: s.stolen_at)
@@ -126,7 +143,8 @@ def score_hats(
     grace: timedelta = DEFAULT_GRACE,
     claims: Sequence[MidSelfieScore] = (),
 ) -> HatScores:
-    """Theft points plus one point per shift change the thief held through.
+    """Theft points, points per shift change held through, and a streak-break
+    bonus for the hold each steal ended.
 
     A mid-selfie claim that counts adds MID_SELFIE_POINTS and no steal, to the
     overall board and to that hat's board.
@@ -143,6 +161,11 @@ def score_hats(
         starts = _effective_starts(hat_steals, changes, grace)
         book = _TallyBook()
 
+        # The shift changes each steal held through, in order, so a steal can
+        # pay its thief for the hold it broke. Every steal of a hat after the
+        # first ends a hold, including a second steal reported by the player
+        # who already had the hat.
+        held_changes: list[int] = []
         for index, steal in enumerate(hat_steals):
             is_last = index == len(hat_steals) - 1
             held = len(
@@ -155,6 +178,9 @@ def score_hats(
                 )
             )
             points = THEFT_POINTS + _holding_points(held)
+            if index > 0:
+                points += streak_break_points(held_changes[index - 1])
+            held_changes.append(held)
             book.add(steal.user_id, 1, points)
             overall.add(steal.user_id, 1, points)
 

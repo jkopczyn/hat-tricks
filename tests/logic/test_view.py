@@ -534,9 +534,12 @@ class TestRecordHolders:
         assert "wizard" in ids
 
     def test_gives_the_top_row_of_an_off_shift_hat_s_leaderboard(self) -> None:
+        # Bo steals first and Ada takes the crown off Bo before the 10:00
+        # change, so Ada is the only record holder. Issue #3 pays Ada nothing
+        # for the break, because Bo's hold covered no shift change.
         steals = [
-            Steal(hat_id="crown", user_id="u1", stolen_at=at("09:00")),
-            Steal(hat_id="crown", user_id="u2", stolen_at=at("10:10")),
+            Steal(hat_id="crown", user_id="u2", stolen_at=at("09:00")),
+            Steal(hat_id="crown", user_id="u1", stolen_at=at("09:30")),
         ]
         view = build(at("10:30"), steals=steals, names={"u1": "Ada", "u2": "Bo"})
         crown = next(record for record in view.records if record.id == "crown")
