@@ -4,6 +4,8 @@ import json
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
+import pytest
+
 from hat_tricks.hats import HAT_IDS, HatId
 from hat_tricks.schedule import Schedule, parse_schedule
 from hat_tricks.score import (
@@ -136,24 +138,26 @@ class TestScoreHats:
             at("12:30:00"),
             grace=NO_GRACE,
         )
-        # Each of the last two steals breaks a hold of one shift change, so
-        # issue #3 adds 1 to each of them.
-        assert points(scores.overall, "a") == 13
+        # Each of the last two steals breaks a hold of one shift change, for
+        # which the issue #3 bonus is 0. The schedule has too few changes to
+        # show the restart alongside a nonzero bonus.
+        assert points(scores.overall, "a") == 12
         assert steal_count(scores.overall, "a") == 2
-        assert points(scores.overall, "b") == 7
+        assert points(scores.overall, "b") == 6
 
     def test_gives_a_change_at_the_instant_of_a_steal_to_the_new_thief(self) -> None:
         scores = score_hats(
             SCHEDULE,
             [
                 steal("wizard", "a", at("09:30:00")),
-                steal("wizard", "b", at("11:00:00")),
+                steal("wizard", "b", at("12:00:00")),
             ],
-            at("11:30:00"),
+            at("12:30:00"),
             grace=NO_GRACE,
         )
-        assert points(scores.overall, "a") == 6
-        # Bo broke a hold of one shift change: 6 plus the issue #3 bonus of 1.
+        # Ada holds through 10:00 and 11:00. Bo gets the 12:00 change and
+        # broke a hold of two shift changes: 6 plus the issue #3 bonus of 1.
+        assert points(scores.overall, "a") == 9
         assert points(scores.overall, "b") == 7
 
     def test_counts_a_change_at_exactly_now_for_the_current_holder(self) -> None:
@@ -204,25 +208,25 @@ class TestScoreHats:
     def test_scores_a_steal_inside_the_grace_window_from_the_shift_change(self) -> None:
         steals = [
             steal("wizard", "a", at("09:30:00")),
-            steal("wizard", "b", at("11:00:30")),
+            steal("wizard", "b", at("12:00:30")),
         ]
-        # Bo's totals include the issue #3 bonus for the hold Bo broke: one
-        # shift change when the grace window moves the steal back, two when it
-        # does not.
-        graced = score_hats(SCHEDULE, steals, at("11:30:00"))
-        assert points(graced.overall, "a") == 6
+        # Bo's totals include the issue #3 bonus for the hold Bo broke: two
+        # shift changes (bonus 1) when the grace window moves the steal back,
+        # three (bonus 3) when it does not.
+        graced = score_hats(SCHEDULE, steals, at("12:30:00"))
+        assert points(graced.overall, "a") == 9
         assert points(graced.overall, "b") == 7
 
         late = score_hats(
             SCHEDULE,
-            [steals[0], steal("wizard", "b", at("11:01:30"))],
-            at("11:30:00"),
+            [steals[0], steal("wizard", "b", at("12:01:30"))],
+            at("12:30:00"),
         )
-        assert points(late.overall, "a") == 9
+        assert points(late.overall, "a") == 14
         assert points(late.overall, "b") == 8
 
-        off = score_hats(SCHEDULE, steals, at("11:30:00"), grace=NO_GRACE)
-        assert points(off.overall, "a") == 9
+        off = score_hats(SCHEDULE, steals, at("12:30:00"), grace=NO_GRACE)
+        assert points(off.overall, "a") == 14
         assert points(off.overall, "b") == 8
 
     def test_moves_only_the_first_steal_of_a_hat_back_to_a_change(self) -> None:
@@ -230,16 +234,16 @@ class TestScoreHats:
             SCHEDULE,
             [
                 steal("wizard", "a", at("09:30:00")),
-                steal("wizard", "b", at("11:00:20")),
-                steal("wizard", "c", at("11:00:40")),
+                steal("wizard", "b", at("12:00:20")),
+                steal("wizard", "c", at("12:00:40")),
             ],
-            at("11:30:00"),
+            at("12:30:00"),
         )
-        assert points(scores.overall, "a") == 6
-        # Bo and Cy each broke a hold of one shift change, so issue #3 adds 1
-        # to each of them.
+        assert points(scores.overall, "a") == 9
+        # Bo broke a hold of two shift changes, so issue #3 adds 1. Cy broke
+        # Bo's hold of one shift change, for which the bonus is 0.
         assert points(scores.overall, "b") == 7
-        assert points(scores.overall, "c") == 6
+        assert points(scores.overall, "c") == 5
 
     def test_scores_a_zero_hat_shift_like_a_gap_between_shifts(self) -> None:
         # The 11:00 and 13:00 boundaries of the wizard and crown shifts count;
@@ -271,25 +275,33 @@ class TestScoreHats:
 
 
 class TestStreakBreakPoints:
-    def test_pays_nothing_for_a_hold_of_no_shift_changes(self) -> None:
-        assert streak_break_points(0) == 0
+    """OEIS A001855: the sum of ceil(log2(k)) for k = 1 to n."""
 
-    def test_pays_one_for_a_hold_of_one_shift_change(self) -> None:
-        assert streak_break_points(1) == 1
-
-    def test_pays_three_for_a_hold_of_two_shift_changes(self) -> None:
-        assert streak_break_points(2) == 3
-
-    def test_pays_six_for_a_hold_of_three_shift_changes(self) -> None:
-        assert streak_break_points(3) == 6
+    @pytest.mark.parametrize(
+        ("changes", "expected"),
+        [
+            (0, 0),
+            (1, 0),
+            (2, 1),
+            (3, 3),
+            (4, 5),
+            (5, 8),
+            (8, 17),
+            (9, 21),
+            (16, 49),
+            (17, 54),
+        ],
+    )
+    def test_pays_the_a001855_total_for_a_hold(self, changes: int, expected: int) -> None:
+        assert streak_break_points(changes) == expected
 
 
 class TestStreakBreakBonus:
-    """Issue #3: breaking a hold of n shift changes pays n * (n + 1) / 2."""
+    """Issue #3: breaking a hold of n shift changes pays A001855(n)."""
 
     def test_pays_the_thief_for_the_hold_it_broke(self) -> None:
         # Ada holds through 10:00, 11:00 and 12:00, so Bo's steal breaks a hold
-        # of three shift changes and earns 6 on top of its own 5.
+        # of three shift changes and earns 3 on top of its own 5.
         scores = score_hats(
             SCHEDULE,
             [
@@ -300,7 +312,7 @@ class TestStreakBreakBonus:
             grace=NO_GRACE,
         )
         assert points(scores.overall, "a") == 14
-        assert points(scores.overall, "b") == 11
+        assert points(scores.overall, "b") == 8
 
     def test_adds_no_steals_and_shows_on_that_hats_board(self) -> None:
         scores = score_hats(
@@ -315,7 +327,7 @@ class TestStreakBreakBonus:
         assert steal_count(scores.overall, "b") == 1
         assert scores.by_hat["wizard"] == [
             Tally(user_id="a", steals=1, points=14),
-            Tally(user_id="b", steals=1, points=11),
+            Tally(user_id="b", steals=1, points=8),
         ]
 
     def test_pays_nothing_for_breaking_a_hold_of_no_shift_changes(self) -> None:
@@ -332,21 +344,22 @@ class TestStreakBreakBonus:
         assert points(scores.overall, "b") == 5
 
     def test_pays_each_of_two_breaks_in_a_row(self) -> None:
-        # Ada holds through 10:00 (one change), Bo through 11:00 and 12:00 (two),
-        # so Bo earns 1 for breaking Ada and Cy earns 3 for breaking Bo.
+        # Ada holds through 10:00 and 11:00, Bo through 12:00 and the 13:00 end
+        # of the last shift, so each hold is two changes and Bo and Cy each
+        # earn 1 for breaking it.
         scores = score_hats(
             SCHEDULE,
             [
                 steal("wizard", "a", at("09:30:00")),
-                steal("wizard", "b", at("10:30:00")),
-                steal("wizard", "c", at("12:30:00")),
+                steal("wizard", "b", at("11:30:00")),
+                steal("wizard", "c", at("13:30:00")),
             ],
-            at("12:45:00"),
+            at("13:45:00"),
             grace=NO_GRACE,
         )
-        assert points(scores.overall, "a") == 6
+        assert points(scores.overall, "a") == 9
         assert points(scores.overall, "b") == 10
-        assert points(scores.overall, "c") == 8
+        assert points(scores.overall, "c") == 6
 
     def test_pays_nothing_to_the_first_steal_of_a_hat(self) -> None:
         scores = score_hats(
@@ -359,7 +372,7 @@ class TestStreakBreakBonus:
 
     def test_counts_the_broken_hold_with_the_zero_hat_rule(self) -> None:
         # The 12:00 boundary between the two zero-hat shifts is not a change, so
-        # Ada's hold is two changes (11:00 and 13:00) and Bo earns 3.
+        # Ada's hold is two changes (11:00 and 13:00) and Bo earns 1.
         scores = score_hats(
             ZERO_HAT_SCHEDULE,
             [
@@ -370,24 +383,24 @@ class TestStreakBreakBonus:
             grace=NO_GRACE,
         )
         assert points(scores.overall, "a") == 9
-        assert points(scores.overall, "b") == 8
+        assert points(scores.overall, "b") == 6
 
     def test_pays_a_player_who_reports_the_same_hat_twice_in_a_row(self) -> None:
         # score_hats already treats two steals in a row by one player as two
         # separate holds, each with its own theft points and holding points, so
         # the second one is paid for the hold the first one ended. Ada gets 5
-        # plus 1 for holding through 10:00, then 5 plus 1 for breaking that
-        # hold, plus 1 for holding through 11:00.
+        # plus 4 for holding through 10:00 and 11:00, then 5 plus 1 for
+        # breaking that hold, plus 1 for holding through 12:00.
         scores = score_hats(
             SCHEDULE,
             [
                 steal("wizard", "a", at("09:30:00")),
-                steal("wizard", "a", at("10:30:00")),
+                steal("wizard", "a", at("11:30:00")),
             ],
-            at("11:30:00"),
+            at("12:30:00"),
             grace=NO_GRACE,
         )
-        assert points(scores.overall, "a") == 13
+        assert points(scores.overall, "a") == 16
         assert steal_count(scores.overall, "a") == 2
 
 

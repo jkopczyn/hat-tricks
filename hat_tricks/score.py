@@ -95,11 +95,17 @@ def _holding_points(changes: int) -> int:
 def streak_break_points(changes: int) -> int:
     """Points for ending a hold that lasted this many shift changes.
 
-    One point for the first shift change of the broken hold, two more for the
-    second, three more for the third: 1, 3, 6, 10, 15. A hold of no shift
-    changes pays nothing.
+    The k-th shift change of the broken hold pays ceil(log2(k)): nothing for
+    the first, 1 for the second, 2 each for the third and fourth, 3 each for
+    the fifth through eighth, and so on. The totals are OEIS A001855: 0, 1, 3,
+    5, 8, 11, 14, 17, 21, 25 for 1 to 10 changes. A hold of no shift changes
+    pays nothing.
     """
-    return changes * (changes + 1) // 2
+    if changes <= 0:
+        return 0
+    # c = ceil(log2(changes)); the sum is changes * c - 2**c + 1.
+    c = (changes - 1).bit_length()
+    return changes * c - (1 << c) + 1
 
 
 def _sorted_steals_up_to(steals: Sequence[Steal], hat_id: HatId, now: datetime) -> list[Steal]:
